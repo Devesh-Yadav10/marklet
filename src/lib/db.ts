@@ -3,6 +3,7 @@ import type { Clip, Collection, ExportBundle, ReviewEntry, SaveClipData } from '
 import { newId } from './id';
 import { normalizePageUrl, normalizeUrl } from './url';
 import { notifyDataChanged } from './bus';
+import { duplicateKey, mergeClipRows } from './duplicates';
 
 export const TRASH_RETENTION_DAYS = 30;
 
@@ -87,12 +88,21 @@ export async function createClip(input: SaveClipData): Promise<Clip> {
 
 export async function updateClip(
   id: string,
-  patch: Partial<Pick<Clip, 'note' | 'tags' | 'quote' | 'collectionId'>>,
+  patch: Partial<Pick<Clip, 'note' | 'tags' | 'quote' | 'collectionId' | 'source'>>,
 ): Promise<void> {
   const clip = await db.clips.get(id);
   if (!clip) return;
   const next = { ...clip, ...patch, updatedAt: Date.now() };
   if (patch.collectionId === undefined && 'collectionId' in patch) delete next.collectionId;
+  if (patch.source) {
+    const source = { ...clip.source, ...patch.source };
+    source.url = normalizeUrl(source.url);
+    if (source.pageUrl) source.pageUrl = normalizePageUrl(source.pageUrl);
+    else delete source.pageUrl;
+    if (source.canonicalUrl) source.canonicalUrl = normalizeUrl(source.canonicalUrl);
+    else delete source.canonicalUrl;
+    next.source = source;
+  }
   await db.clips.put(next);
   notifyDataChanged();
 }
@@ -135,6 +145,81 @@ export async function deleteCollection(id: string): Promise<void> {
 
 export async function softDelete(id: string): Promise<void> {
   await db.clips.update(id, { deletedAt: Date.now(), updatedAt: Date.now() });
+  notifyDataChanged();
+}
+
+/** One transaction for a selection, so a 30-card delete is one UI refresh. */
+export async function softDeleteMany(ids: string[]): Promise<void> {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return;
+  const now = Date.now();
+  await db.transaction('rw', db.clips, async () => {
+    const rows = await db.clips.bulkGet(unique);
+    for (const row of rows) {
+      if (!row || row.deletedAt !== undefined) continue;
+      await db.clips.update(row.id, { deletedAt: now, updatedAt: now });
+    }
+  });
+  notifyDataChanged();
+}
+
+export async function restoreMany(ids: string[]): Promise<void> {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return;
+  const now = Date.now();
+  await db.transaction('rw', db.clips, async () => {
+    const rows = await db.clips.bulkGet(unique);
+    for (const row of rows) {
+      if (!row) continue;
+      delete row.deletedAt;
+      row.updatedAt = now;
+      await db.clips.put(row);
+    }
+  });
+  notifyDataChanged();
+}
+
+export interface MergeSnapshot {
+  keeper: Clip;
+  losers: Clip[];
+}
+
+/**
+ * Merge a duplicate group into its oldest card. Losers are tombstoned, not
+ * erased, and the original rows are returned so the toast can undo the merge
+ * within its six-second window.
+ */
+export async function mergeClips(ids: string[], keeperId?: string): Promise<MergeSnapshot | null> {
+  const unique = [...new Set(ids)];
+  const rows = (await db.clips.bulkGet(unique))
+    .filter((c): c is Clip => !!c && c.deletedAt === undefined);
+  if (rows.length < 2) return null;
+  // The merge API is only for a real duplicate group; refuse a mixed selection
+  // instead of silently folding unrelated cards together.
+  if (new Set(rows.map(duplicateKey)).size !== 1) return null;
+  const merged = mergeClipRows(rows, keeperId);
+  const keeper = rows.find((c) => c.id === merged.id);
+  if (!keeper) return null;
+  const losers = rows.filter((c) => c.id !== keeper.id);
+  const now = Date.now();
+  await db.transaction('rw', db.clips, async () => {
+    await db.clips.put({ ...merged, updatedAt: now });
+    for (const loser of losers) {
+      await db.clips.update(loser.id, { deletedAt: now, updatedAt: now });
+    }
+  });
+  notifyDataChanged();
+  return { keeper, losers };
+}
+
+export async function undoMerge(snapshot: MergeSnapshot): Promise<void> {
+  const now = Date.now();
+  await db.transaction('rw', db.clips, async () => {
+    await db.clips.put({ ...snapshot.keeper, updatedAt: now });
+    for (const loser of snapshot.losers) {
+      await db.clips.put({ ...loser, updatedAt: now });
+    }
+  });
   notifyDataChanged();
 }
 

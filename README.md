@@ -8,7 +8,7 @@ Find everything again with full-text search, tags, and a quiet card wall.
 
 No account. No server. No telemetry. Your data lives in your browser.
 
-## Features (v0.7)
+## Features (v0.8)
 
 - ✂️ **Clip anywhere** — one click saves immediately; the floating button, context menu, or `Alt+Shift+M` all work
 - 🖍 **Persistent highlights** — your clips stay highlighted when you revisit the page (CSS Custom Highlight API)
@@ -23,7 +23,13 @@ No account. No server. No telemetry. Your data lives in your browser.
 - ☁️ **WebDAV sync** — 坚果云 / Nextcloud / Synology / any WebDAV: one JSON bundle in a folder, last-write-wins merge, tombstones so deleted cards stay deleted, 5–60 min auto-sync, first sync asks for host permission only for your server
 - 🔀 **Conflict review** — when both devices edited the same card, keep this device, keep the cloud copy, or keep both; nothing is overwritten silently
 - 👋 **First-run guide** — a quiet welcome page on install: three steps, shortcuts, and three sample cards to explore the library with
-- 🧱 **Two views** — Workbench (timeline) & Card Wall (masonry)
+- 🧱 **Two views** — Workbench (day-grouped timeline with exact times) & Card Wall (masonry)
+- 🎛 **Filter presets** — All / No note / Last 7 days / Duplicates, stacked on top of collection, tag and source filters
+- ✅ **Selection mode** — select cards, select all current results, export Markdown or JSON, delete in one transaction
+- 🫧 **Duplicate merge** — same page + same words are detected; merging keeps the earliest date, every note and tag, and is undoable
+- ✏️ **Full-card edit** — quote, note, tags, collection, source title / URL / site, with URL validation and no-op save guard
+- 🔁 **Today’s revisit** — one card older than 7 days, deterministic per day, one click to jump back
+- ⌨️ **Quiet shortcuts** — `/` or `Ctrl/Cmd+F` focuses search; `Esc` backs out layer by layer
 - 🌙 **Daily recall** — 3 old cards in the popup, deterministic per day and spaced by your review history
 - ↩️ **Jump back** — Text Fragment links preserve `#/route` hashes and return to the exact sentence; page and image cards open the original directly
 - ⌨️ **Address-bar search** — type `mk` + space in the omnibox to search your cards
@@ -101,10 +107,11 @@ Other servers: Nextcloud (`https://host/remote.php/dav/files/<user>/`), Synology
 
 ## Roadmap
 
-- v0.7 (current): instant capture, toast notes/tags/undo, canonical metadata, hash-route binding, robust Text Fragment
+- v0.8 (current): library timeline, filter presets, selection + bulk export/delete, duplicate merge, full-card edit, stats & revisit
+- v0.7: instant capture, toast notes/tags/undo, canonical metadata, hash-route binding, robust Text Fragment
 - v0.6: reliability pass — per-page highlight lookup, live cross-page refresh, undoable delete
 - v0.5: first-run guide and sample cards
-- Next: library bulk actions and duplicate merge, then sync trust (encrypted credentials, snapshots), then optional BYO-key AI
+- Next: sync trust (encrypted credentials, snapshots), then optional BYO-key AI
 - P2: semantic search, backlinks, PDF & OCR, more sync targets
 
 ## Privacy

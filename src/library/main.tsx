@@ -3,11 +3,16 @@ import { createRoot } from 'react-dom/client';
 import type { Clip, Collection, SyncSettings, SyncStatus } from '../lib/types';
 import {
   listActive, listTrash, softDelete, restoreClip, updateClip,
+  softDeleteMany, restoreMany, mergeClips, undoMerge,
   exportBundle, importBundle, purgeOldTrash, TRASH_RETENTION_DAYS,
   deleteClipForever, emptyTrash as purgeAllTrash,
   listCollections, createCollection, renameCollection, deleteCollection,
+  dailyPick, daySeed,
 } from '../lib/db';
+import type { MergeSnapshot } from '../lib/db';
 import { SearchIndex } from '../lib/search';
+import { findDuplicateGroups, duplicateClipIds, previewMerge } from '../lib/duplicates';
+import type { DuplicateGroup } from '../lib/duplicates';
 import { setSettings } from '../lib/settings';
 import {
   clipsToMarkdown, downloadText, bundleFilename, markdownFilename, parseBundle,
@@ -16,7 +21,7 @@ import { clipsToCitations } from '../lib/cite';
 import { seedDemoCards } from '../lib/demo';
 import { originPattern, listConflicts, resolveConflict } from '../lib/sync';
 import type { SyncConflict, ConflictAction } from '../lib/sync';
-import { useSettings, ClipMeta, markHits, dateLabel, useToast, fmt, hitSnippet } from '../ui/common';
+import { useSettings, ClipMeta, markHits, dateLabel, dateHeading, timeLabel, useToast, fmt, hitSnippet } from '../ui/common';
 import type { ShowToast } from '../ui/common';
 import { onDataChanged } from '../lib/bus';
 import type { Dict } from '../lib/i18n';
@@ -25,23 +30,70 @@ type View = 'workbench' | 'wall' | 'trash' | 'settings';
 
 // ---------- card ----------
 
-function ClipCard({ clip, t, query, trash, collections, onChanged, showToast }: {
+function ClipCard({ clip, t, query, trash, collections, onChanged, showToast, selecting, selected, onToggleSelect }: {
   clip: Clip; t: Dict; query: string; trash?: boolean;
   collections: Collection[];
   onChanged: () => void; showToast: ShowToast;
+  selecting?: boolean; selected?: boolean; onToggleSelect?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [note, setNote] = useState(clip.note);
   const [tags, setTags] = useState(clip.tags.join(', '));
+  const [quote, setQuote] = useState(clip.quote);
+  const [sourceTitle, setSourceTitle] = useState(clip.source.title);
+  const [sourceUrl, setSourceUrl] = useState(clip.source.pageUrl || clip.source.url);
+  const [sourceSite, setSourceSite] = useState(clip.source.siteName ?? '');
+  const [sourceOpen, setSourceOpen] = useState(false);
   const bodyHit = useMemo(
     () => (query.trim() && clip.pageContent ? hitSnippet(clip.pageContent, query) : ''),
     [clip.pageContent, query],
   );
 
+  const resetDraft = () => {
+    setNote(clip.note);
+    setTags(clip.tags.join(', '));
+    setQuote(clip.quote);
+    setSourceTitle(clip.source.title);
+    setSourceUrl(clip.source.pageUrl || clip.source.url);
+    setSourceSite(clip.source.siteName ?? '');
+  };
+
+  const tagList = [...new Set(tags.split(/[,，;；\s]+/).map((s) => s.trim()).filter(Boolean))].slice(0, 8);
+  const trimmedQuote = quote.trim();
+  const trimmedUrl = sourceUrl.trim();
+  const changed =
+    trimmedQuote !== clip.quote ||
+    note.trim() !== clip.note ||
+    tags !== clip.tags.join(', ') ||
+    sourceTitle.trim() !== (clip.source.title ?? '') ||
+    trimmedUrl !== (clip.source.pageUrl || clip.source.url) ||
+    sourceSite.trim() !== (clip.source.siteName ?? '');
+  const canSave = !!trimmedQuote && changed;
+
   const saveEdit = async () => {
-    const tagList = [...new Set(tags.split(/[,，;；\s]+/).map((s) => s.trim()).filter(Boolean))].slice(0, 8);
-    await updateClip(clip.id, { note: note.trim(), tags: tagList });
+    if (!trimmedQuote) return;
+    if (trimmedUrl) {
+      try {
+        const parsed = new URL(trimmedUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('protocol');
+      } catch { showToast(t.invalidUrl); return; }
+    }
+    const source = { ...clip.source };
+    source.title = sourceTitle.trim();
+    if (trimmedUrl && trimmedUrl !== (clip.source.pageUrl || clip.source.url)) {
+      source.url = trimmedUrl;
+      if (clip.source.pageUrl) source.pageUrl = trimmedUrl;
+      if (clip.source.canonicalUrl) source.canonicalUrl = trimmedUrl;
+    }
+    if (sourceSite.trim()) source.siteName = sourceSite.trim();
+    else delete source.siteName;
+    await updateClip(clip.id, {
+      note: note.trim(),
+      tags: tagList,
+      quote: trimmedQuote,
+      source,
+    });
     setEditing(false);
     onChanged();
   };
@@ -57,42 +109,69 @@ function ClipCard({ clip, t, query, trash, collections, onChanged, showToast }: 
     : undefined;
 
   return (
-    <div className="card">
+    <div
+      id={`clip-${clip.id}`}
+      className={`card${selecting ? ' selecting' : ''}${selected ? ' selected' : ''}`}
+      onClick={(e) => {
+        if (!selecting || !onToggleSelect) return;
+        if ((e.target as HTMLElement).closest('button,select,a,input,textarea,summary,label')) return;
+        onToggleSelect();
+      }}
+    >
+      {selecting && (
+        <label className="select-box" onClick={(e) => e.stopPropagation()}>
+          <input type="checkbox" checked={!!selected} onChange={() => onToggleSelect?.()} aria-label={t.selectMode} />
+        </label>
+      )}
       {clip.kind === 'image' && clip.imageUrl && (
         <a href={clip.imageUrl} target="_blank" rel="noopener noreferrer" title={t.openImage}>
           <img className="clip-image" src={clip.imageUrl} alt={clip.quote} loading="lazy"
             onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
         </a>
       )}
-      <div className="clip-quote">
-        {clip.kind === 'page' && <span className="kind-badge">{t.pageCard}</span>}
-        {clip.kind === 'image' && <span className="kind-badge">{t.imageCard}</span>}
-        {markHits(clip.quote, query)}
-      </div>
-      {clip.kind === 'page' && clip.pageContent && (
-        <div className="page-content-wrap">
-          {bodyHit && !expanded && (
-            <div className="page-snippet">{markHits(bodyHit, query)}</div>
-          )}
-          <button className="btn btn-sm" onClick={() => setExpanded(!expanded)}>
-            {expanded ? t.hideContent : t.showContent}
-          </button>
-          {expanded && <div className="page-content">{markHits(clip.pageContent, query)}</div>}
-        </div>
-      )}
       {editing ? (
         <div className="edit-area">
+          <label className="edit-label">{t.editQuote}</label>
+          <textarea className="input edit-quote" value={quote} onChange={(e) => setQuote(e.target.value)}
+            rows={3} />
+          <label className="edit-label">{t.note}</label>
           <textarea className="input" value={note} placeholder={t.notePlaceholder}
-            onChange={(e) => setNote(e.target.value)} autoFocus />
+            onChange={(e) => setNote(e.target.value)} />
           <input className="input" style={{ marginTop: 6 }} value={tags} placeholder={t.tagsPlaceholder}
             onChange={(e) => setTags(e.target.value)} />
-          <div style={{ display: 'flex', gap: 6, marginTop: 8, justifyContent: 'flex-end' }}>
-            <button className="btn btn-sm" onClick={() => setEditing(false)}>{t.cancel}</button>
-            <button className="btn btn-sm btn-primary" onClick={saveEdit}>{t.save}</button>
+          <details className="source-edit" open={sourceOpen} onToggle={(e) => setSourceOpen((e.target as HTMLDetailsElement).open)}>
+            <summary>{t.sourceSection}</summary>
+            <label className="edit-label">{t.sourceTitle}</label>
+            <input className="input" value={sourceTitle} onChange={(e) => setSourceTitle(e.target.value)} />
+            <label className="edit-label">{t.sourceUrl}</label>
+            <input className="input" value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} />
+            <label className="edit-label">{t.sourceSite}</label>
+            <input className="input" value={sourceSite} onChange={(e) => setSourceSite(e.target.value)} />
+          </details>
+          <div style={{ display: 'flex', gap: 6, marginTop: 8, justifyContent: 'flex-end', alignItems: 'center' }}>
+            {!changed && <span className="settings-note" style={{ marginRight: 'auto' }}>{t.noChanges}</span>}
+            <button className="btn btn-sm" onClick={() => { resetDraft(); setEditing(false); }}>{t.cancel}</button>
+            <button className="btn btn-sm btn-primary" disabled={!canSave} onClick={() => void saveEdit()}>{t.saveChanges}</button>
           </div>
         </div>
       ) : (
         <>
+          <div className="clip-quote">
+            {clip.kind === 'page' && <span className="kind-badge">{t.pageCard}</span>}
+            {clip.kind === 'image' && <span className="kind-badge">{t.imageCard}</span>}
+            {markHits(clip.quote, query)}
+          </div>
+          {clip.kind === 'page' && clip.pageContent && (
+            <div className="page-content-wrap">
+              {bodyHit && !expanded && (
+                <div className="page-snippet">{markHits(bodyHit, query)}</div>
+              )}
+              <button className="btn btn-sm" onClick={() => setExpanded(!expanded)}>
+                {expanded ? t.hideContent : t.showContent}
+              </button>
+              {expanded && <div className="page-content">{markHits(clip.pageContent, query)}</div>}
+            </div>
+          )}
           {clip.note && <div className="clip-note">{markHits(clip.note, query)}</div>}
           <ClipMeta clip={clip} t={t} />
           {collectionName && (
@@ -105,7 +184,7 @@ function ClipCard({ clip, t, query, trash, collections, onChanged, showToast }: 
           )}
         </>
       )}
-      {!editing && (
+      {!editing && !selecting && (
         <div className="card-actions">
           {trash ? (
             <>
@@ -116,7 +195,7 @@ function ClipCard({ clip, t, query, trash, collections, onChanged, showToast }: 
             </>
           ) : (
             <>
-              <button className="btn btn-sm" onClick={() => { setNote(clip.note); setTags(clip.tags.join(', ')); setEditing(true); }}>{t.edit}</button>
+              <button className="btn btn-sm" onClick={() => { resetDraft(); setEditing(true); }}>{t.edit}</button>
               <button className="btn btn-sm" onClick={copy}>{t.copy}</button>
               <select className="btn btn-sm" value={clip.collectionId ?? ''}
                 title={t.moveTo}
@@ -478,7 +557,56 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
   );
 }
 
+function DuplicateModal({ groups, t, onClose, onMerge, onMergeAll }: {
+  groups: DuplicateGroup[]; t: Dict; onClose: () => void;
+  onMerge: (group: DuplicateGroup) => void; onMergeAll: () => void;
+}) {
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true"
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal dup-modal">
+        <div className="modal-head">
+          <strong>{t.duplicateTitle}</strong>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {groups.length > 1 && <button className="btn btn-sm" onClick={onMergeAll}>{t.duplicateMergeAll}</button>}
+            <button className="btn btn-sm" onClick={onClose}>{t.close}</button>
+          </div>
+        </div>
+        <p className="settings-note" style={{ padding: '0 18px 10px' }}>{t.duplicateHint}</p>
+        <div className="modal-body">
+          {groups.length === 0 && <p className="settings-note">{t.duplicateNone}</p>}
+          {groups.map((group) => {
+            const p = previewMerge(group.clips);
+            return (
+              <div className="dup-group" key={group.key}>
+                <div className="dup-quote">{group.clips[0].quote}</div>
+                <div className="dup-meta">
+                  <span>{group.clips[0].source.siteName || group.clips[0].source.title}</span>
+                  <span>{fmt(t.duplicateGroupMeta, { n: p.total, notes: p.notes, tags: p.tags })}</span>
+                </div>
+                <div className="dup-notes">
+                  {group.clips.filter((c) => c.note.trim()).map((c) => (
+                    <div className="dup-note" key={c.id}>{c.note}</div>
+                  ))}
+                </div>
+                <div className="dup-actions">
+                  <span className="settings-note" style={{ marginRight: 'auto' }}>
+                    {group.clips.map((c) => `${dateLabel(c.createdAt)} ${timeLabel(c.createdAt)}`).join(' · ')}
+                  </span>
+                  <button className="btn btn-sm btn-primary" onClick={() => onMerge(group)}>{t.duplicateMerge}</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ---------- library root ----------
+
+type Preset = 'all' | 'noNote' | 'recent' | 'duplicates';
 
 function Library() {
   const [, t] = useSettings();
@@ -490,27 +618,43 @@ function Library() {
   const [tagFilter, setTagFilter] = useState('');
   const [siteFilter, setSiteFilter] = useState('');
   const [colFilter, setColFilter] = useState('');
+  const [preset, setPreset] = useState<Preset>('all');
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [dupOpen, setDupOpen] = useState(false);
+  const [revisitSeed, setRevisitSeed] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [toast, showToast] = useToast();
+  const searchRef = useRef<HTMLInputElement>(null);
 
-  const reload = useCallback(() => {
-    void listActive().then(setClips);
-    void listTrash().then(setTrashClips);
-    void listCollections().then(setCollections);
+  const reload = useCallback(async () => {
+    try {
+      const [active, trash, cols] = await Promise.all([listActive(), listTrash(), listCollections()]);
+      setClips(active);
+      setTrashClips(trash);
+      setCollections(cols);
+      setLoadError(false);
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   const reloadTimer = useRef<number | undefined>(undefined);
   const scheduleReload = useCallback(() => {
     window.clearTimeout(reloadTimer.current);
-    reloadTimer.current = window.setTimeout(reload, 150);
+    reloadTimer.current = window.setTimeout(() => { void reload(); }, 150);
   }, [reload]);
 
   useEffect(() => {
-    reload();
-    void purgeOldTrash().then((n) => { if (n) reload(); });
+    void reload();
+    void purgeOldTrash().then((n) => { if (n) void reload(); });
     // Data-change broadcasts replace the old 5-second full reload (which rebuilt
     // the search index even when nothing changed). Keep a slow fallback and
     // refresh when the tab becomes visible again.
-    const timer = setInterval(reload, 60_000);
+    const timer = setInterval(() => { void reload(); }, 60_000);
     const off = onDataChanged(scheduleReload);
     const onVisible = () => { if (!document.hidden) scheduleReload(); };
     document.addEventListener('visibilitychange', onVisible);
@@ -521,6 +665,16 @@ function Library() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [reload, scheduleReload]);
+
+  // A card merged or deleted elsewhere should not stay in the selection count.
+  useEffect(() => {
+    setSelected((prev) => {
+      if (!prev.size) return prev;
+      const live = new Set(clips.map((c) => c.id));
+      const next = new Set([...prev].filter((id) => live.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [clips]);
 
   const index = useMemo(() => {
     const ix = new SearchIndex();
@@ -543,45 +697,220 @@ function Library() {
     return [...count.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30);
   }, [clips]);
 
+  const duplicateGroups = useMemo(() => findDuplicateGroups(clips), [clips]);
+  const duplicateIds = useMemo(() => duplicateClipIds(duplicateGroups), [duplicateGroups]);
+
   const shown = useMemo(() => {
     let base = query.trim() ? index.search(query, 500).map((h) => h.clip) : clips;
     if (tagFilter) base = base.filter((c) => c.tags.includes(tagFilter));
     if (siteFilter) base = base.filter((c) => (c.source.siteName || c.source.url) === siteFilter);
     if (colFilter === '__none__') base = base.filter((c) => !c.collectionId);
     else if (colFilter) base = base.filter((c) => c.collectionId === colFilter);
+    if (preset === 'noNote') base = base.filter((c) => !c.note.trim());
+    else if (preset === 'recent') {
+      const since = Date.now() - 7 * 86400000;
+      base = base.filter((c) => c.createdAt >= since);
+    } else if (preset === 'duplicates') base = base.filter((c) => duplicateIds.has(c.id));
     return base;
-  }, [clips, query, index, tagFilter, siteFilter, colFilter]);
+  }, [clips, query, index, tagFilter, siteFilter, colFilter, preset, duplicateIds]);
+
+  const stats = useMemo(() => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return {
+      total: clips.length,
+      noted: clips.filter((c) => c.note.trim()).length,
+      today: clips.filter((c) => c.createdAt >= start.getTime()).length,
+      noteRate: clips.length ? Math.round((clips.filter((c) => c.note.trim()).length / clips.length) * 100) : 0,
+      duplicateGroups: duplicateGroups.length,
+    };
+  }, [clips, duplicateGroups]);
+
+  const hasFilters = !!query.trim() || !!tagFilter || !!siteFilter || !!colFilter || preset !== 'all';
+
+  const resetFilters = () => {
+    setQuery('');
+    setTagFilter('');
+    setSiteFilter('');
+    setColFilter('');
+    setPreset('all');
+  };
+
+  const cancelSelection = () => {
+    setSelecting(false);
+    setSelected(new Set());
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allSelected = shown.length > 0 && shown.every((c) => selected.has(c.id));
+  const selectedClips = clips.filter((c) => selected.has(c.id));
+  const selectedGroup = duplicateGroups.find(
+    (g) => g.clips.length === selected.size && g.clips.every((c) => selected.has(c.id)),
+  );
+
+  const exportSelectedMarkdown = () => {
+    if (!selectedClips.length) return;
+    downloadText(markdownFilename(), clipsToMarkdown(selectedClips), 'text/markdown');
+  };
+
+  const exportSelectedJson = () => {
+    if (!selectedClips.length) return;
+    const bundle = {
+      app: 'marklet' as const,
+      version: 2 as const,
+      exportedAt: Date.now(),
+      clips: selectedClips,
+      collections,
+    };
+    downloadText(bundleFilename(), JSON.stringify(bundle, null, 2), 'application/json');
+  };
+
+  const deleteSelected = async () => {
+    if (!selected.size) return;
+    const ids = [...selected];
+    if (!confirm(fmt(t.confirmBulkDelete, { n: ids.length }))) return;
+    await softDeleteMany(ids);
+    cancelSelection();
+    await reload();
+    showToast(fmt(t.bulkDeleted, { n: ids.length }), {
+      label: t.undoAction,
+      onClick: () => { void restoreMany(ids).then(reload); },
+    });
+  };
+
+  const handleMerge = async (group: DuplicateGroup) => {
+    const snapshot = await mergeClips(group.clips.map((c) => c.id));
+    if (!snapshot) { showToast(t.mergeNeedsGroup); return; }
+    setDupOpen(false);
+    cancelSelection();
+    if (duplicateGroups.length <= 1) setPreset('all');
+    await reload();
+    showToast(fmt(t.merged, { n: snapshot.losers.length + 1 }), {
+      label: t.mergeUndo,
+      onClick: () => { void undoMerge(snapshot).then(reload); },
+    });
+  };
+
+  const mergeAll = async () => {
+    if (!duplicateGroups.length) return;
+    const total = duplicateGroups.reduce((n, g) => n + g.clips.length, 0);
+    if (!confirm(fmt(t.confirmMergeAll, { g: duplicateGroups.length, n: total }))) return;
+    const snapshots: MergeSnapshot[] = [];
+    for (const group of duplicateGroups) {
+      const snap = await mergeClips(group.clips.map((c) => c.id));
+      if (snap) snapshots.push(snap);
+    }
+    setDupOpen(false);
+    cancelSelection();
+    setPreset('all');
+    await reload();
+    showToast(fmt(t.merged, { n: total }), {
+      label: t.mergeUndo,
+      onClick: async () => {
+        for (const snap of snapshots.reverse()) await undoMerge(snap);
+        await reload();
+      },
+    });
+  };
 
   const emptyTrash = async () => {
     if (!confirm(t.confirmEmptyTrash)) return;
     await purgeAllTrash();
-    reload();
+    await reload();
   };
 
   // group by date for workbench
   const grouped = useMemo(() => {
     if (query.trim() || view !== 'workbench') return null;
-    const map = new Map<string, Clip[]>();
+    const map = new Map<string, { label: string; clips: Clip[] }>();
     for (const c of shown) {
-      const d = dateLabel(c.createdAt);
-      if (!map.has(d)) map.set(d, []);
-      map.get(d)!.push(c);
+      const key = dateLabel(c.createdAt);
+      if (!map.has(key)) map.set(key, { label: dateHeading(c.createdAt, t.today, t.yesterday), clips: [] });
+      map.get(key)!.clips.push(c);
     }
     return [...map.entries()];
   }, [shown, query, view]);
 
+  const revisitPool = useMemo(
+    () => clips.filter((c) => c.createdAt < Date.now() - 7 * 86400000),
+    [clips],
+  );
+  const revisit = useMemo(
+    () => dailyPick(revisitPool, 1, daySeed(revisitSeed))[0],
+    [revisitPool, revisitSeed],
+  );
+  const showRevisit =
+    view === 'workbench' && !query.trim() && preset === 'all' &&
+    !tagFilter && !siteFilter && !colFilter && !selecting && !!revisit;
+
+  const gotoClip = (id: string) => {
+    resetFilters();
+    setView('workbench');
+    window.setTimeout(() => {
+      document.getElementById(`clip-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target instanceof HTMLElement ? e.target : null;
+      const typing = !!el?.closest('input,textarea,select,[contenteditable="true"]');
+      if ((e.key === '/' && !typing) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f')) {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (dupOpen) { setDupOpen(false); return; }
+        if (selecting) { setSelecting(false); setSelected(new Set()); return; }
+        if (typing && el?.tagName !== 'INPUT') { el?.blur(); return; }
+        if (query) { setQuery(''); return; }
+        if (preset !== 'all' || tagFilter || siteFilter || colFilter) {
+          setPreset('all'); setTagFilter(''); setSiteFilter(''); setColFilter('');
+        }
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [dupOpen, selecting, query, preset, tagFilter, siteFilter, colFilter]);
+
   const cardProps = { t, query, collections, onChanged: reload, showToast };
+  const presets: Array<[Preset, string]> = [
+    ['all', t.filterAll],
+    ['noNote', t.filterNoNote],
+    ['recent', t.filterRecent],
+    ['duplicates', t.filterDuplicates],
+  ];
 
   return (
     <div className="lib">
       {toast}
       <div className="lib-top">
         <div className="lib-logo">Mark<em>let</em></div>
-        <input className="input lib-search" placeholder={t.quickSearch}
-          value={query} onChange={(e) => setQuery(e.target.value)} />
+        <div className="lib-search-wrap">
+          <input ref={searchRef} className="input lib-search" placeholder={t.quickSearch}
+            aria-label={t.searchHint} value={query} onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') { e.currentTarget.blur(); }
+            }} />
+          {!query && <span className="search-kbd">/</span>}
+        </div>
         <div className="lib-tabs">
           {(['workbench', 'wall', 'trash', 'settings'] as View[]).map((v) => (
-            <button key={v} className={`lib-tab ${view === v ? 'active' : ''}`} onClick={() => setView(v)}>
+            <button key={v} className={`lib-tab ${view === v ? 'active' : ''}`}
+              onClick={() => {
+                setView(v);
+                if (v === 'trash' || v === 'settings') cancelSelection();
+              }}>
               {v === 'workbench' ? t.workbench : v === 'wall' ? t.wall : v === 'trash' ? t.trash : t.settings}
             </button>
           ))}
@@ -590,6 +919,45 @@ function Library() {
       <div className="lib-body">
         {(view === 'workbench' || view === 'wall') && (
           <>
+            <div className="preset-row">
+              {presets.map(([key, label]) => (
+                <button key={key} className={`preset-chip ${preset === key ? 'active' : ''}`}
+                  onClick={() => setPreset(key)}>
+                  {label}
+                  {key === 'duplicates' && duplicateGroups.length > 0 ? ` · ${duplicateGroups.length}` : ''}
+                </button>
+              ))}
+              <span className="preset-spacer" />
+              {!selecting ? (
+                <button className="btn btn-sm" onClick={() => setSelecting(true)}>{t.selectMode}</button>
+              ) : (
+                <button className="btn btn-sm" onClick={cancelSelection}>{t.cancel}</button>
+              )}
+              {duplicateGroups.length > 0 && (
+                <button className="btn btn-sm" onClick={() => setDupOpen(true)}>{t.duplicateTitle}</button>
+              )}
+            </div>
+            {selecting && (
+              <div className="selection-bar">
+                <strong>{fmt(t.selectedCount, { n: selected.size })}</strong>
+                <button className="btn btn-sm" onClick={() => {
+                  if (allSelected) setSelected(new Set());
+                  else setSelected(new Set(shown.map((c) => c.id)));
+                }}>{allSelected ? t.selectNone : t.selectAll}</button>
+                <button className="btn btn-sm" disabled={!selected.size} onClick={exportSelectedMarkdown}>
+                  {t.bulkExportMd}
+                </button>
+                <button className="btn btn-sm" disabled={!selected.size} onClick={exportSelectedJson}>
+                  {t.bulkExportJson}
+                </button>
+                {selectedGroup && (
+                  <button className="btn btn-sm" onClick={() => void handleMerge(selectedGroup)}>{t.bulkMerge}</button>
+                )}
+                <button className="btn btn-sm btn-danger" disabled={!selected.size} onClick={() => void deleteSelected()}>
+                  {t.bulkDelete}
+                </button>
+              </div>
+            )}
             <div className="lib-filters">
               <select className="input" style={{ width: 'auto' }} value={colFilter} onChange={(e) => setColFilter(e.target.value)}>
                 <option value="">{t.allCollections}</option>
@@ -606,12 +974,48 @@ function Library() {
               </select>
               <span className="lib-count">{fmt(t.cardsCount, { n: shown.length })}</span>
             </div>
-            {shown.length === 0 && (
+            <div className="lib-stats">
+              <span><strong>{stats.total}</strong> {t.statsCards}</span>
+              <span><strong>{stats.noted}</strong> {t.statsNoted}</span>
+              <span><strong>{stats.noteRate}%</strong> {t.statsNoteRate}</span>
+              <span><strong>{stats.today}</strong> {t.statsToday}</span>
+              <span><strong>{stats.duplicateGroups}</strong> {t.statsDuplicates}</span>
+            </div>
+            {showRevisit && revisit && (
+              <div className="revisit">
+                <div className="revisit-head">
+                  <span>{t.todayReview}</span>
+                  <button className="revisit-shuffle" onClick={() => setRevisitSeed((s) => s + 1)}>{t.shuffle}</button>
+                </div>
+                <div className="revisit-quote">{revisit.quote}</div>
+                {revisit.note && <div className="revisit-note">{revisit.note}</div>}
+                <div className="revisit-foot">
+                  <span>{revisit.source.siteName || revisit.source.title} · {dateLabel(revisit.createdAt)}</span>
+                  <button className="btn btn-sm" onClick={() => gotoClip(revisit.id)}>{t.openCard}</button>
+                </div>
+              </div>
+            )}
+            {loading && !clips.length && (
+              <div className="workbench-list">
+                {[0, 1, 2].map((i) => <div className="skeleton-card" key={i} />)}
+              </div>
+            )}
+            {loadError && (
               <div className="empty-state">
-                <p>{query || tagFilter || siteFilter || colFilter ? t.noResults : t.empty}</p>
-                {!(query || tagFilter || siteFilter || colFilter) && (
+                <p>{t.loadFailed}</p>
+                <button className="btn btn-primary" onClick={() => { setLoading(true); void reload(); }}>{t.retry}</button>
+              </div>
+            )}
+            {!loading && !loadError && shown.length === 0 && (
+              <div className="empty-state">
+                <p>{hasFilters ? (preset === 'duplicates' ? t.duplicateNone : t.noResults) : t.empty}</p>
+                {hasFilters ? (
                   <div className="empty-actions">
-                    <button className="btn btn-primary" onClick={async () => { await seedDemoCards(t); reload(); }}>
+                    <button className="btn" onClick={resetFilters}>{t.clearFilters}</button>
+                  </div>
+                ) : (
+                  <div className="empty-actions">
+                    <button className="btn btn-primary" onClick={async () => { await seedDemoCards(t); await reload(); }}>
                       {t.welcomeLoadDemo}
                     </button>
                     <button className="btn" onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') })}>
@@ -621,22 +1025,30 @@ function Library() {
                 )}
               </div>
             )}
-            {view === 'wall' ? (
+            {!loading && !loadError && shown.length > 0 && view === 'wall' && (
               <div className="wall">
-                {shown.map((c) => <ClipCard key={c.id} clip={c} {...cardProps} />)}
-              </div>
-            ) : grouped ? (
-              <div className="workbench-list">
-                {grouped.map(([date, group]) => (
-                  <div key={date}>
-                    <div className="date-divider">{date}</div>
-                    {group.map((c) => <div key={c.id} style={{ marginTop: 10 }}><ClipCard clip={c} {...cardProps} /></div>)}
-                  </div>
+                {shown.map((c) => (
+                  <ClipCard key={c.id} clip={c} {...cardProps}
+                    selecting={selecting} selected={selected.has(c.id)} onToggleSelect={() => toggleSelect(c.id)} />
                 ))}
               </div>
-            ) : (
+            )}
+            {!loading && !loadError && shown.length > 0 && view === 'workbench' && (
               <div className="workbench-list">
-                {shown.map((c) => <ClipCard key={c.id} clip={c} {...cardProps} />)}
+                {grouped ? grouped.map(([key, group]) => (
+                  <div key={key}>
+                    <div className="date-divider">{group.label}</div>
+                    {group.clips.map((c) => (
+                      <div key={c.id} style={{ marginTop: 10 }}>
+                        <ClipCard clip={c} {...cardProps}
+                          selecting={selecting} selected={selected.has(c.id)} onToggleSelect={() => toggleSelect(c.id)} />
+                      </div>
+                    ))}
+                  </div>
+                )) : shown.map((c) => (
+                  <ClipCard key={c.id} clip={c} {...cardProps}
+                    selecting={selecting} selected={selected.has(c.id)} onToggleSelect={() => toggleSelect(c.id)} />
+                ))}
               </div>
             )}
           </>
@@ -645,7 +1057,7 @@ function Library() {
           <div className="workbench-list">
             <div className="lib-filters">
               <span className="lib-count">{fmt(t.cardsCount, { n: trashClips.length })}</span>
-              {trashClips.length > 0 && <button className="btn btn-sm btn-danger" onClick={emptyTrash}>{t.emptyTrashBtn}</button>}
+              {trashClips.length > 0 && <button className="btn btn-sm btn-danger" onClick={() => void emptyTrash()}>{t.emptyTrashBtn}</button>}
             </div>
             {trashClips.length === 0 && <div className="empty-state">{t.emptyTrash}</div>}
             {trashClips.map((c) => <ClipCard key={c.id} clip={c} {...cardProps} trash />)}
@@ -653,6 +1065,10 @@ function Library() {
         )}
         {view === 'settings' && <SettingsView t={t} collections={collections} onChanged={reload} />}
       </div>
+      {dupOpen && (
+        <DuplicateModal groups={duplicateGroups} t={t} onClose={() => setDupOpen(false)}
+          onMerge={(g) => void handleMerge(g)} onMergeAll={() => void mergeAll()} />
+      )}
     </div>
   );
 }

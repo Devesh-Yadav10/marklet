@@ -139,7 +139,7 @@ export interface SaveClipData {
 export type Msg =
   | { type: 'save-clip'; data: SaveClipData }
   | { type: 'get-clips-for-url'; url: string }
-  | { type: 'update-clip'; id: string; patch: Partial<Pick<Clip, 'note' | 'tags' | 'quote' | 'collectionId'>> }
+  | { type: 'update-clip'; id: string; patch: Partial<Pick<Clip, 'note' | 'tags' | 'quote' | 'collectionId' | 'source'>> }
   | { type: 'delete-clip'; id: string }
   | { type: 'save-selection' }
   | { type: 'save-image'; srcUrl: string }

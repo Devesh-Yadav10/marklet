@@ -62,6 +62,23 @@ export function dateLabel(ts: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+export function timeLabel(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** Timeline heading: today/yesterday stay human, older dates stay exact. */
+export function dateHeading(ts: number, todayLabel = '今天', yesterdayLabel = '昨天'): string {
+  const d = new Date(ts);
+  const today = new Date();
+  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((start(today) - start(d)) / 86400000);
+  if (days === 0) return todayLabel;
+  if (days === 1) return yesterdayLabel;
+  return dateLabel(ts);
+}
+
 export function ClipMeta({ clip, t }: { clip: Clip; t: Dict }) {
   // Page clips jump to the article itself; image clips open the picture;
   // only text clips can use a Text Fragment to re-find the exact sentence.
@@ -77,7 +94,7 @@ export function ClipMeta({ clip, t }: { clip: Clip; t: Dict }) {
       <a href={href} target="_blank" rel="noopener noreferrer" title={clip.source.title}>
         {clip.source.siteName || clip.source.title || clip.source.url}
       </a>
-      <span>{dateLabel(clip.createdAt)}</span>
+      <span>{dateLabel(clip.createdAt)} {timeLabel(clip.createdAt)}</span>
       {clip.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)}
     </div>
   );
