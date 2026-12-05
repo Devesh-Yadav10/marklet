@@ -77,6 +77,7 @@ mark.hit { background: rgba(245, 185, 66, .5); color: inherit; border-radius: 2p
 .popup-section-title { font-size: 12px; color: var(--ink-soft); margin: 14px 0 8px; display: flex; justify-content: space-between; align-items: center; }
 .popup .card { padding: 12px; margin-bottom: 8px; }
 .popup .clip-quote { font-size: 13.5px; }
+.popup-all { width: 100%; margin: 2px 0 8px; }
 
 /* library layout */
 .lib { display: flex; flex-direction: column; height: 100vh; }
@@ -163,6 +164,11 @@ textarea.input { resize: vertical; min-height: 60px; }
   margin-right: 6px; vertical-align: 2px;
 }
 .page-content-wrap { margin-top: 8px; }
+.page-snippet {
+  margin-bottom: 8px; padding: 8px 10px; border-left: 2px solid var(--amber);
+  background: var(--amber-soft, rgba(245,185,66,.08)); border-radius: 0 6px 6px 0;
+  font-size: 12.5px; line-height: 1.65; color: var(--ink-soft); word-break: break-word;
+}
 .page-content {
   margin-top: 8px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 8px;
   font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word;
@@ -172,9 +178,15 @@ select.btn { appearance: auto; }
 
 .toast-bar {
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-  background: var(--ink); color: var(--bg); padding: 8px 20px; border-radius: 20px;
+  background: var(--ink); color: var(--bg); padding: 8px 12px 8px 20px; border-radius: 20px;
   font-size: 13px; z-index: 100; box-shadow: var(--shadow);
+  display: flex; align-items: center; gap: 12px;
 }
+.toast-action {
+  background: rgba(255,255,255,.14); border: none; color: inherit;
+  font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 12px; cursor: pointer;
+}
+.toast-action:hover { background: rgba(255,255,255,.24); }
 
 /* ---------- welcome / first run ---------- */
 .welcome {

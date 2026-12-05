@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   mergeBundles, fileUrl, folderUrl, normalizeBase, folderSegments, originPattern,
-  detectConflicts, clipFingerprint,
+  detectConflicts, clipFingerprint, pruneExpiredTombstones,
 } from '../src/lib/sync';
 import type { Clip, Collection, ExportBundle, SyncSettings } from '../src/lib/types';
 
@@ -81,6 +81,24 @@ describe('mergeBundles', () => {
     expect(m.version).toBe(2);
     expect(m.clips).toHaveLength(1);
     expect(m.collections).toHaveLength(1);
+  });
+});
+
+describe('tombstone pruning', () => {
+  const DAY = 86_400_000;
+  const now = 1_800_000_000_000;
+
+  it('drops tombstones older than the trash retention window', () => {
+    const old = clip('old', now - 40 * DAY, { deletedAt: now - 40 * DAY });
+    const fresh = clip('fresh', now - 2 * DAY, { deletedAt: now - 2 * DAY });
+    const active = clip('live', now - 50 * DAY);
+    const out = pruneExpiredTombstones(bundle([old, fresh, active]), now);
+    expect(out.clips.map((c) => c.id).sort()).toEqual(['fresh', 'live']);
+  });
+
+  it('keeps a recent tombstone so deletions still propagate', () => {
+    const tomb = clip('a', now - DAY, { deletedAt: now - DAY });
+    expect(pruneExpiredTombstones(bundle([tomb]), now).clips).toHaveLength(1);
   });
 });
 

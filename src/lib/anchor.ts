@@ -17,7 +17,9 @@ export function buildTextMap(root: Node): TextNodeMap {
       const parent = (node as Text).parentElement;
       if (!parent) return NodeFilter.FILTER_REJECT;
       if (SKIP_TAGS.has(parent.tagName)) return NodeFilter.FILTER_REJECT;
-      if (parent.closest('[data-marklet]')) return NodeFilter.FILTER_REJECT;
+      // Do not reject [data-marklet] text: highlight wrappers keep the same
+      // characters, and excluding them shifted every later offset / made saved
+      // anchors unresolvable once a page was highlighted.
       if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
       // visibility check is expensive; rely on offsetParent for elements
       if (parent.offsetParent === null && parent.tagName !== 'BODY' && getComputedStyle(parent).position !== 'fixed') {
@@ -104,12 +106,16 @@ function contextScore(map: TextNodeMap, offset: number, anchor: TextAnchor): num
 export function resolveAnchor(anchor: TextAnchor, map: TextNodeMap): ResolvedAnchor | null {
   const { exact } = anchor;
   if (!exact) return null;
-  // fast path: stored offset still valid
+  // Fast path: stored offset still matches. Even then, compare context when the
+  // page may have shifted: a different occurrence with intact prefix/suffix is
+  // a better match than an offset that now lands on unrelated look-alike text.
+  let best: { offset: number; score: number } | null = null;
   if (map.text.slice(anchor.textOffset, anchor.textOffset + exact.length) === exact) {
-    return makeParts(map, anchor.textOffset, exact.length);
+    const fastScore = contextScore(map, anchor.textOffset, anchor);
+    if (fastScore >= 4) return makeParts(map, anchor.textOffset, exact.length);
+    best = { offset: anchor.textOffset, score: fastScore };
   }
   // search all occurrences, pick best context score, tie-break by distance to stored offset
-  let best: { offset: number; score: number } | null = null;
   let idx = map.text.indexOf(exact);
   while (idx !== -1) {
     const score = contextScore(map, idx, anchor);

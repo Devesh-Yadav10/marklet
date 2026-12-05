@@ -3,7 +3,8 @@ import { buildTextMap, captureAnchor, resolveAnchor, type TextNodeMap } from '..
 import { normalizeUrl, siteNameOf, textFragmentUrl } from '../lib/url';
 import { getSettings, onSettingsChanged, recordNoteSkip, resetNoteSkips, shouldCollapseNote } from '../lib/settings';
 import { dict, resolveLang, type Dict } from '../lib/i18n';
-import { extractArticle } from '../lib/clipper';
+import { extractArticle, pageMeta } from '../lib/clipper';
+import { onDataChanged } from '../lib/bus';
 
 /**
  * Marklet content script.
@@ -23,6 +24,8 @@ let host: HTMLElement;
 let clips: Clip[] = [];
 let textMap: TextNodeMap | null = null;
 let mapDirty = true;
+/** Suppress the data-change broadcast caused by this tab's own save. */
+let localSaveAt = 0;
 
 // ---------- shadow UI scaffolding ----------
 
@@ -259,25 +262,42 @@ async function saveSelection(quote: string, range: Range | null, note: string, t
   if (mapDirty || !textMap) { textMap = buildTextMap(document.body); mapDirty = false; }
   const anchor = range ? captureAnchor(range, textMap) : undefined;
 
+  // Same sentence, same place, saved twice: almost always a double trigger
+  // rather than a second thought. Let the existing card keep the note.
+  if (anchor && clips.some((c) => c.kind === 'text'
+    && c.quote === quote
+    && c.source.anchor
+    && Math.abs(c.source.anchor.textOffset - anchor.textOffset) <= 1)) {
+    toast(t.alreadySaved);
+    return;
+  }
+
+  const meta = pageMeta();
   await persistClip({
     quote,
     note,
     tags,
     source: {
       url: location.href,
-      title: document.title,
+      title: meta.title,
       siteName: siteNameOf(location.href),
+      author: meta.author,
+      publishedAt: meta.publishedAt,
       anchor,
     },
   });
 }
 
 async function persistClip(data: SaveClipData): Promise<void> {
+  // Mark before the write: the storage-change echo can arrive before sendMessage
+  // resolves, and this page will repaint itself on success anyway.
+  localSaveAt = Date.now();
   try {
     const res = await chrome.runtime.sendMessage({ type: 'save-clip', data } satisfies Msg);
     if (res?.ok) {
       toast(t.saved);
       clips.push(res.clip);
+      localSaveAt = Date.now();
       if (data.kind === undefined || data.kind === 'text') renderHighlights();
     } else {
       toast(t.saveFailed);
@@ -346,13 +366,17 @@ function saveImage(srcUrl: string): void {
   );
   const alt = img?.alt?.trim();
   const fallback = srcUrl.split('/').pop()?.split('?')[0] || 'Image';
+  const meta = pageMeta();
   openSavePanel(alt || fallback, (note, tags) => ({
     kind: 'image',
     quote: alt || fallback,
     note,
     tags,
     imageUrl: srcUrl,
-    source: { url: location.href, title: document.title, siteName: siteNameOf(location.href) },
+    source: {
+      url: location.href, title: meta.title, siteName: siteNameOf(location.href),
+      author: meta.author, publishedAt: meta.publishedAt,
+    },
   }));
 }
 
@@ -385,7 +409,14 @@ function clipPage(): void {
 // ---------- persistent highlights ----------
 
 function renderHighlights(): void {
-  if (!clips.length) return;
+  // Always clear first: deleting the last card used to leave its highlight
+  // painted on the page until reload.
+  if (!supportsHighlightAPI) return;
+  const registry = (CSS as any).highlights;
+  if (!clips.length) {
+    try { registry.delete(HIGHLIGHT_NAME); } catch { /* nothing painted yet */ }
+    return;
+  }
   if (mapDirty || !textMap) { textMap = buildTextMap(document.body); mapDirty = false; }
   const ranges: Range[] = [];
   for (const clip of clips) {
@@ -402,24 +433,13 @@ function renderHighlights(): void {
       } catch { /* node changed mid-render; skip */ }
     }
   }
-  if (supportsHighlightAPI) {
-    try {
-      (CSS as any).highlights.set(HIGHLIGHT_NAME, new (Highlight as any)(...ranges));
-      return;
-    } catch { /* fall through to mark fallback */ }
+  try {
+    registry.set(HIGHLIGHT_NAME, new (Highlight as any)(...ranges));
+  } catch {
+    // A stale node from a fast-moving page: drop highlights and retry on the
+    // next mutation instead of corrupting the DOM with wrapper marks.
+    try { registry.delete(HIGHLIGHT_NAME); } catch { /* ignore */ }
   }
-  // Fallback: wrap in <mark>. Process parts in reverse doc order to keep offsets valid.
-  const sorted = ranges.sort((a, b) =>
-    a.startContainer.compareDocumentPosition(b.startContainer) & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1);
-  for (const r of sorted) {
-    try {
-      const mark = document.createElement('mark');
-      mark.setAttribute('data-marklet', '');
-      mark.style.cssText = 'background:rgba(245,185,66,.45);color:inherit;padding:0;border-radius:2px;';
-      r.surroundContents(mark);
-    } catch { /* cross-element range; skip this part */ }
-  }
-  mapDirty = true;
 }
 
 function injectHighlightStyle(): void {
@@ -510,14 +530,30 @@ async function loadAndRender(): Promise<void> {
 function watchMutations(): void {
   let timer: number | undefined;
   const observer = new MutationObserver((muts) => {
-    // ignore our own host & highlight style mutations
-    const relevant = muts.some((m) => !(m.target as Node).getRootNode().isEqualNode?.(shadow) && !host.contains(m.target as Node));
+    // Ignore our own host and anything inside editable controls. The previous
+    // check compared a page node's root against the shadow root (always false),
+    // so typing in a contenteditable or a live feed rebuilt the whole text map
+    // and re-resolved every highlight every 800 ms.
+    const relevant = muts.some((m) => {
+      if (host && (m.target === host || host.contains(m.target))) return false;
+      const el = m.target.nodeType === Node.ELEMENT_NODE
+        ? (m.target as Element)
+        : m.target.parentElement;
+      if (!el) return false;
+      return !el.closest('[contenteditable=""],[contenteditable="true"],input,textarea,select,[data-marklet]');
+    });
     if (!relevant) return;
     mapDirty = true;
     window.clearTimeout(timer);
-    timer = window.setTimeout(() => renderHighlights(), 800);
+    timer = window.setTimeout(() => {
+      if (!document.hidden) renderHighlights();
+    }, 1200);
   });
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  // A tab that was hidden while the page changed still needs one repaint.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && mapDirty) renderHighlights();
+  });
 }
 
 async function init(): Promise<void> {
@@ -560,10 +596,20 @@ async function init(): Promise<void> {
 
   await loadAndRender();
   watchMutations();
-  // SPA navigations
-  let lastUrl = normalizeUrl(location.href);
+  // Editing/deleting a card in the library should repaint this page at once.
+  let refreshTimer: number | undefined;
+  onDataChanged(() => {
+    // The save path already refreshed this page synchronously.
+    if (Date.now() - localSaveAt < 700) return;
+    window.clearTimeout(refreshTimer);
+    refreshTimer = window.setTimeout(() => { void loadAndRender(); }, 300);
+  });
+  // SPA navigations. Keep the hash in the key: hash-routed apps swap their whole
+  // view without a document load, and the old code ignored those changes.
+  const pageKey = () => `${normalizeUrl(location.href)}${location.hash || ''}`;
+  let lastUrl = pageKey();
   setInterval(() => {
-    const now = normalizeUrl(location.href);
+    const now = pageKey();
     if (now !== lastUrl) {
       lastUrl = now;
       clips = [];

@@ -8,10 +8,10 @@ Find everything again with full-text search, tags, and a quiet card wall.
 
 No account. No server. No telemetry. Your data lives in your browser.
 
-## Features (v0.5)
+## Features (v0.6)
 
 - ✂️ **Clip anywhere** — floating button on selection, context menu, or `Alt+Shift+M`
-- 🖍 **Persistent highlights** — your clips stay highlighted when you revisit the page (CSS Custom Highlight API, `<mark>` fallback)
+- 🖍 **Persistent highlights** — your clips stay highlighted when you revisit the page (CSS Custom Highlight API)
 - 💬 **Instant notes** — write a thought right after saving; the note box auto-collapses if you keep skipping it
 - 🔍 **Real search** — local inverted index with CJK bigram tokenization, relevance ranking, hit highlighting; whole-page clips are indexed by body text
 - 🏷 **Tags & source filters**, trash with 30-day auto-purge
@@ -23,7 +23,7 @@ No account. No server. No telemetry. Your data lives in your browser.
 - 🔀 **Conflict review** — when both devices edited the same card, keep this device, keep the cloud copy, or keep both; nothing is overwritten silently
 - 👋 **First-run guide** — a quiet welcome page on install: three steps, shortcuts, and three sample cards to explore the library with
 - 🧱 **Two views** — Workbench (timeline) & Card Wall (masonry)
-- 🌙 **Daily recall** — 3 random old cards in the popup, deterministic per day
+- 🌙 **Daily recall** — 3 old cards in the popup, deterministic per day and spaced by your review history
 - ↩️ **Jump back** — Text Fragment links return you to the exact sentence; page and image cards open the original directly
 - ⌨️ **Address-bar search** — type `mk` + space in the omnibox to search your cards
 - 📦 **Export/Import** — JSON backup (v2, includes collections; v1 bundles still import) & Markdown export
@@ -100,7 +100,8 @@ Other servers: Nextcloud (`https://host/remote.php/dav/files/<user>/`), Synology
 
 ## Roadmap
 
-- v0.5 (current): first-run guide and sample cards
+- v0.6 (current): reliability pass — per-page highlight lookup, live cross-page refresh, undoable delete
+- v0.5: first-run guide and sample cards
 - Next: store submission (Edge first), then optional BYO-key AI
 - P2: semantic search, backlinks, PDF & OCR, more sync targets
 

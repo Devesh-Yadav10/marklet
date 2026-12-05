@@ -25,7 +25,9 @@ function linkDensity(el: Element): number {
 function metaContent(selectors: string[]): string | undefined {
   for (const sel of selectors) {
     const el = document.querySelector(sel);
-    const v = el?.getAttribute('content')?.trim();
+    const v = el?.getAttribute('content')?.trim()
+      || el?.getAttribute('datetime')?.trim()
+      || el?.textContent?.trim();
     if (v) return v;
   }
   return undefined;
@@ -33,7 +35,15 @@ function metaContent(selectors: string[]): string | undefined {
 
 function blockText(el: Element): string {
   const clone = el.cloneNode(true) as Element;
-  clone.querySelectorAll('script,style,noscript,nav,header,footer,aside,form,button,figure figcaption,iframe,[data-marklet]').forEach((n) => n.remove());
+  clone.querySelectorAll('script,style,noscript,nav,header,footer,aside,form,button,figure figcaption,iframe').forEach((n) => n.remove());
+  // Marklet's own highlight wrappers (legacy <mark data-marklet>) must keep
+  // their text; removing them silently cut every highlighted sentence out of a
+  // whole-page clip. Our shadow host is a data-marklet element too, so unwrap
+  // marks and drop the remaining non-mark nodes.
+  clone.querySelectorAll('[data-marklet]').forEach((n) => {
+    if (n.tagName === 'MARK') n.replaceWith(...Array.from(n.childNodes));
+    else n.remove();
+  });
   // paragraph-ish separation
   clone.querySelectorAll('p,div,section,li,h1,h2,h3,h4,blockquote,pre,br').forEach((n) => {
     n.insertBefore(document.createTextNode('\n'), n.firstChild);
@@ -45,7 +55,14 @@ function blockText(el: Element): string {
     .join('\n');
 }
 
-export function extractArticle(): ExtractedPage | null {
+export interface PageMeta {
+  title: string;
+  author?: string;
+  publishedAt?: number;
+}
+
+/** Author / publish date / title shared by article clips and text citations. */
+export function pageMeta(): PageMeta {
   const title =
     metaContent(['meta[property="og:title"]', 'meta[name="twitter:title"]']) ||
     document.querySelector('h1')?.textContent?.trim() ||
@@ -57,7 +74,15 @@ export function extractArticle(): ExtractedPage | null {
   const publishedRaw = metaContent([
     'meta[property="article:published_time"]', 'meta[name="publishdate"]', 'time[datetime]',
   ]) ?? document.querySelector('time[datetime]')?.getAttribute('datetime') ?? undefined;
-  const publishedAt = publishedRaw ? Date.parse(publishedRaw) : undefined;
+  const parsed = publishedRaw ? Date.parse(publishedRaw) : NaN;
+  return { title, author, publishedAt: Number.isFinite(parsed) ? parsed : undefined };
+}
+
+export function extractArticle(): ExtractedPage | null {
+  const meta = pageMeta();
+  const title = meta.title;
+  const author = meta.author;
+  const publishedAt = meta.publishedAt;
 
   const candidates: { el: Element; score: number }[] = [];
   const root = document.querySelector('article') ?? document.body;

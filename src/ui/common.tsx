@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Clip, Settings } from '../lib/types';
 import { DEFAULT_SETTINGS } from '../lib/types';
 import { getSettings, onSettingsChanged } from '../lib/settings';
@@ -20,22 +20,40 @@ export function useSettings(): [Settings, Dict] {
   return [settings, dict(resolveLang(settings.lang))];
 }
 
-/** Highlight query hits inside text. */
+/** Highlight query hits inside text. Caps marks so a one-letter query on a
+ * 100k-character page clip cannot create tens of thousands of React nodes. */
 export function markHits(text: string, query: string): ReactNode {
   const q = query.trim();
   if (!q) return text;
   const lower = text.toLowerCase();
   const needle = q.toLowerCase();
   const parts: ReactNode[] = [];
-  let i = 0, key = 0;
+  let i = 0, key = 0, marks = 0;
   while (i < text.length) {
     const idx = lower.indexOf(needle, i);
     if (idx === -1) { parts.push(text.slice(i)); break; }
     if (idx > i) parts.push(text.slice(i, idx));
-    parts.push(<mark className="hit" key={key++}>{text.slice(idx, idx + q.length)}</mark>);
+    if (marks < 200) {
+      parts.push(<mark className="hit" key={key++}>{text.slice(idx, idx + q.length)}</mark>);
+      marks++;
+    } else {
+      parts.push(text.slice(idx, idx + q.length));
+    }
     i = idx + q.length;
   }
   return parts;
+}
+
+/** A short window around the first body hit, so a matching page clip can show
+ * where the query landed without expanding and rendering its whole article. */
+export function hitSnippet(text: string, query: string, radius = 40): string {
+  const q = query.trim();
+  if (!q) return '';
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx === -1) return '';
+  const start = Math.max(0, idx - radius);
+  const end = Math.min(text.length, idx + q.length + radius);
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
 }
 
 export function dateLabel(ts: number): string {
@@ -64,13 +82,43 @@ export function ClipMeta({ clip, t }: { clip: Clip; t: Dict }) {
   );
 }
 
-export function useToast(): [ReactNode, (msg: string) => void] {
-  const [msg, setMsg] = useState('');
-  const show = (m: string) => {
-    setMsg(m);
-    window.setTimeout(() => setMsg(''), 2200);
-  };
-  return [msg ? <div className="toast-bar">{msg}</div> : null, show];
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+export type ShowToast = (msg: string, action?: ToastAction) => void;
+
+export function useToast(): [ReactNode, ShowToast] {
+  const [state, setState] = useState<{ msg: string; action?: ToastAction } | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const show = useCallback<ShowToast>((msg, action) => {
+    window.clearTimeout(timer.current);
+    setState({ msg, action });
+    // Actions need a longer window than a plain confirmation.
+    timer.current = window.setTimeout(() => setState(null), action ? 6000 : 2200);
+  }, []);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  if (!state) return [null, show];
+  return [
+    <div className="toast-bar" key="toast">
+      <span>{state.msg}</span>
+      {state.action && (
+        <button
+          className="toast-action"
+          onClick={() => {
+            const action = state.action;
+            setState(null);
+            window.clearTimeout(timer.current);
+            action?.onClick();
+          }}
+        >
+          {state.action.label}
+        </button>
+      )}
+    </div>,
+    show,
+  ];
 }
 
 export { fmt };

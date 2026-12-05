@@ -1,18 +1,25 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Clip } from '../lib/types';
-import { listActive, dailyPick, daySeed, logReview } from '../lib/db';
+import { listActive, dailyPick, daySeed, logReview, reviewRecency } from '../lib/db';
 import { SearchIndex } from '../lib/search';
 import { useSettings, ClipMeta, markHits } from '../ui/common';
+import { onDataChanged } from '../lib/bus';
 
 function Popup() {
   const [settings, t] = useSettings();
   const [clips, setClips] = useState<Clip[]>([]);
+  const [recency, setRecency] = useState<Map<string, number>>(new Map());
   const [query, setQuery] = useState('');
   const [shuffle, setShuffle] = useState(0);
 
   useEffect(() => {
-    void listActive().then(setClips);
+    const load = () => {
+      void listActive().then(setClips);
+      void reviewRecency().then(setRecency);
+    };
+    load();
+    return onDataChanged(load);
   }, []);
 
   const index = useMemo(() => {
@@ -26,10 +33,17 @@ function Popup() {
     [query, index],
   );
   const recent = useMemo(() => clips.slice(0, 5), [clips]);
-  const review = useMemo(
-    () => (settings.dailyReview ? dailyPick(clips, 3, daySeed(shuffle)) : []),
-    [clips, settings.dailyReview, shuffle],
-  );
+  const review = useMemo(() => {
+    if (!settings.dailyReview) return [];
+    // Never show a card twice: the recent list already occupies the top.
+    const recentIds = new Set(recent.map((c) => c.id));
+    const pool = clips.filter((c) => !recentIds.has(c.id));
+    // Prefer cards that have not been recalled in the last three days; the
+    // review log used to be written but never read, so the pick was pure random.
+    const staleAfter = Date.now() - 3 * 86_400_000;
+    const stale = pool.filter((c) => (recency.get(c.id) ?? 0) < staleAfter);
+    return dailyPick(stale.length >= 3 ? stale : pool, 3, daySeed(shuffle));
+  }, [clips, recent, recency, settings.dailyReview, shuffle]);
 
   useEffect(() => {
     // logging a review = user opened popup with review visible
@@ -38,6 +52,12 @@ function Popup() {
 
   const openLibrary = () => {
     void chrome.tabs.create({ url: chrome.runtime.getURL('library.html') });
+    window.close();
+  };
+
+  const searchInLibrary = () => {
+    const q = encodeURIComponent(query.trim());
+    void chrome.tabs.create({ url: chrome.runtime.getURL(`library.html?q=${q}`) });
     window.close();
   };
 
@@ -69,6 +89,9 @@ function Popup() {
           <ClipMeta clip={c} t={t} />
         </div>
       ))}
+      {query.trim() && results.length > 0 && (
+        <button className="btn btn-sm popup-all" onClick={searchInLibrary}>{t.searchInLibrary}</button>
+      )}
       {settings.dailyReview && !query.trim() && review.length > 0 && (
         <>
           <div className="popup-section-title">

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { tokenize, SearchIndex } from '../src/lib/search';
 import { normalizeUrl, textFragmentUrl, siteNameOf } from '../src/lib/url';
 import { clipsToMarkdown, parseBundle } from '../src/lib/export';
+import { resolveAnchor } from '../src/lib/anchor';
 import { dailyPick } from '../src/lib/db';
 import { citeClip, clipsToCitations } from '../src/lib/cite';
 import type { Clip } from '../src/lib/types';
@@ -213,5 +214,31 @@ describe('markdown export of new kinds', () => {
     const c = pageClip({ pageContent: 'a'.repeat(50_000) });
     const md = clipsToMarkdown([c]);
     expect(md.length).toBeLessThan(30_000);
+  });
+});
+
+describe('anchor resolution', () => {
+  const map = (text: string) => ({
+    text,
+    nodes: [{ node: {} as Text, start: 0, end: text.length }],
+  });
+
+  it('prefers the occurrence whose context still matches over a stale offset', () => {
+    const text = 'apple and then B:apple end';
+    const offset = text.lastIndexOf('apple');
+    const found = resolveAnchor(
+      { exact: 'apple', prefix: 'B:', suffix: ' end', textOffset: 0 },
+      map(text),
+    );
+    expect(found?.offset).toBe(offset);
+  });
+
+  it('keeps the stored offset when the context agrees', () => {
+    const text = 'B:apple end';
+    const found = resolveAnchor(
+      { exact: 'apple', prefix: 'B:', suffix: ' end', textOffset: 2 },
+      map(text),
+    );
+    expect(found?.offset).toBe(2);
   });
 });

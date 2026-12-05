@@ -70,6 +70,23 @@ function sameContent(a: ExportBundle, b: ExportBundle): boolean {
   return key(a) === key(b);
 }
 
+/**
+ * Drop tombstones that are older than the 30-day trash window.
+ *
+ * Local trash is hard-deleted after 30 days, but the remote bundle keeps every
+ * tombstone forever. Without this prune, the next pull would re-import a
+ * purged card as a tombstone, purge would delete it again, and the cycle would
+ * repeat on every sync. Pruning before import and upload lets both sides forget
+ * the row for good.
+ */
+export function pruneExpiredTombstones(bundle: ExportBundle, now = Date.now()): ExportBundle {
+  const cutoff = now - 30 * 86_400_000;
+  return {
+    ...bundle,
+    clips: bundle.clips.filter((c) => c.deletedAt === undefined || c.deletedAt >= cutoff),
+  };
+}
+
 // ---------- conflicts ----------
 
 export interface SyncConflict {
@@ -353,7 +370,7 @@ export async function runSync(cfg: SyncSettings): Promise<SyncResult> {
     const { lastSyncAt } = await getSyncStatus();
     const found = detectConflicts(local, remote, lastSyncAt);
     await enqueueConflicts(found);
-    const merged = mergeBundles(local, remote);
+    const merged = pruneExpiredTombstones(mergeBundles(local, remote));
     const { added, updated } = await importBundle(merged);
 
     let pushed = false;

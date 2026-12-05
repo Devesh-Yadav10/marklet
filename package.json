@@ -1,6 +1,6 @@
 {
   "name": "marklet",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": false,
   "description": "Marklet - highlight, note & recall. A local-first web clipping extension for Chrome and Edge.",
   "license": "MIT",

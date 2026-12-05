@@ -2,6 +2,8 @@ import type { Clip } from './types';
 
 const CJK = /[㐀-鿿豈-﫿]/;
 const WORD = /[a-zA-Z0-9_]+/g;
+/** Whole-page clips can hold 100k chars; indexing all of it multiplies memory. */
+const BODY_INDEX_LIMIT = 30_000;
 
 /** Tokenize: CJK -> character bigrams (+ unigrams for single chars), Latin -> lowercase words. */
 export function tokenize(text: string): string[] {
@@ -52,7 +54,7 @@ export class SearchIndex {
       noteTokens: new Set(tokenize(clip.note ?? '')),
       tagTokens: new Set(clip.tags.flatMap((t) => tokenize(t))),
       titleTokens: new Set(tokenize(clip.source.title ?? '')),
-      bodyTokens: new Set(tokenize(clip.pageContent ?? '')),
+      bodyTokens: new Set(tokenize((clip.pageContent ?? '').slice(0, BODY_INDEX_LIMIT))),
     };
     this.docs.set(clip.id, entry);
     const all = new Set([

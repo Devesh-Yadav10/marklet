@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Clip, Collection, SyncSettings, SyncStatus } from '../lib/types';
 import {
-  listActive, listTrash, softDelete, restoreClip, updateClip, db,
+  listActive, listTrash, softDelete, restoreClip, updateClip,
   exportBundle, importBundle, purgeOldTrash, TRASH_RETENTION_DAYS,
+  deleteClipForever, emptyTrash as purgeAllTrash,
   listCollections, createCollection, renameCollection, deleteCollection,
 } from '../lib/db';
 import { SearchIndex } from '../lib/search';
@@ -15,7 +16,9 @@ import { clipsToCitations } from '../lib/cite';
 import { seedDemoCards } from '../lib/demo';
 import { originPattern, listConflicts, resolveConflict } from '../lib/sync';
 import type { SyncConflict, ConflictAction } from '../lib/sync';
-import { useSettings, ClipMeta, markHits, dateLabel, useToast, fmt } from '../ui/common';
+import { useSettings, ClipMeta, markHits, dateLabel, useToast, fmt, hitSnippet } from '../ui/common';
+import type { ShowToast } from '../ui/common';
+import { onDataChanged } from '../lib/bus';
 import type { Dict } from '../lib/i18n';
 
 type View = 'workbench' | 'wall' | 'trash' | 'settings';
@@ -25,18 +28,16 @@ type View = 'workbench' | 'wall' | 'trash' | 'settings';
 function ClipCard({ clip, t, query, trash, collections, onChanged, showToast }: {
   clip: Clip; t: Dict; query: string; trash?: boolean;
   collections: Collection[];
-  onChanged: () => void; showToast: (m: string) => void;
+  onChanged: () => void; showToast: ShowToast;
 }) {
   const [editing, setEditing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [note, setNote] = useState(clip.note);
   const [tags, setTags] = useState(clip.tags.join(', '));
-
-  // If the query only matches the page body, open the body so the hit is visible.
-  useEffect(() => {
-    const q = query.trim().toLowerCase();
-    if (q && clip.pageContent?.toLowerCase().includes(q)) setExpanded(true);
-  }, [query, clip.pageContent]);
+  const bodyHit = useMemo(
+    () => (query.trim() && clip.pageContent ? hitSnippet(clip.pageContent, query) : ''),
+    [clip.pageContent, query],
+  );
 
   const saveEdit = async () => {
     const tagList = [...new Set(tags.split(/[,，;；\s]+/).map((s) => s.trim()).filter(Boolean))].slice(0, 8);
@@ -70,6 +71,9 @@ function ClipCard({ clip, t, query, trash, collections, onChanged, showToast }: 
       </div>
       {clip.kind === 'page' && clip.pageContent && (
         <div className="page-content-wrap">
+          {bodyHit && !expanded && (
+            <div className="page-snippet">{markHits(bodyHit, query)}</div>
+          )}
           <button className="btn btn-sm" onClick={() => setExpanded(!expanded)}>
             {expanded ? t.hideContent : t.showContent}
           </button>
@@ -107,7 +111,7 @@ function ClipCard({ clip, t, query, trash, collections, onChanged, showToast }: 
             <>
               <button className="btn btn-sm" onClick={async () => { await restoreClip(clip.id); onChanged(); }}>{t.restore}</button>
               <button className="btn btn-sm btn-danger" onClick={async () => {
-                if (confirm(t.confirmDelete)) { await db.clips.delete(clip.id); onChanged(); }
+                if (confirm(t.confirmDelete)) { await deleteClipForever(clip.id); onChanged(); }
               }}>{t.deleteForever}</button>
             </>
           ) : (
@@ -133,7 +137,14 @@ function ClipCard({ clip, t, query, trash, collections, onChanged, showToast }: 
                 {collections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 <option value="__new__">＋ {t.newCollection}</option>
               </select>
-              <button className="btn btn-sm btn-danger" onClick={async () => { await softDelete(clip.id); showToast(t.undo); onChanged(); }}>{t.delete}</button>
+              <button className="btn btn-sm btn-danger" onClick={async () => {
+                await softDelete(clip.id);
+                showToast(t.undo, {
+                  label: t.undoAction,
+                  onClick: () => { void restoreClip(clip.id).then(onChanged); },
+                });
+                onChanged();
+              }}>{t.delete}</button>
             </>
           )}
         </div>
@@ -487,12 +498,29 @@ function Library() {
     void listCollections().then(setCollections);
   }, []);
 
+  const reloadTimer = useRef<number | undefined>(undefined);
+  const scheduleReload = useCallback(() => {
+    window.clearTimeout(reloadTimer.current);
+    reloadTimer.current = window.setTimeout(reload, 150);
+  }, [reload]);
+
   useEffect(() => {
     reload();
     void purgeOldTrash().then((n) => { if (n) reload(); });
-    const timer = setInterval(reload, 5000);
-    return () => clearInterval(timer);
-  }, [reload]);
+    // Data-change broadcasts replace the old 5-second full reload (which rebuilt
+    // the search index even when nothing changed). Keep a slow fallback and
+    // refresh when the tab becomes visible again.
+    const timer = setInterval(reload, 60_000);
+    const off = onDataChanged(scheduleReload);
+    const onVisible = () => { if (!document.hidden) scheduleReload(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      off();
+      window.clearTimeout(reloadTimer.current);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [reload, scheduleReload]);
 
   const index = useMemo(() => {
     const ix = new SearchIndex();
@@ -526,7 +554,7 @@ function Library() {
 
   const emptyTrash = async () => {
     if (!confirm(t.confirmEmptyTrash)) return;
-    await db.clips.bulkDelete(trashClips.map((c) => c.id));
+    await purgeAllTrash();
     reload();
   };
 

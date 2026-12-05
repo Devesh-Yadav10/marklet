@@ -2,6 +2,7 @@ import Dexie, { type Table } from 'dexie';
 import type { Clip, Collection, ExportBundle, ReviewEntry, SaveClipData } from './types';
 import { newId } from './id';
 import { normalizeUrl } from './url';
+import { notifyDataChanged } from './bus';
 
 export const TRASH_RETENTION_DAYS = 30;
 
@@ -21,6 +22,15 @@ export class MarkletDB extends Dexie {
       reviews: 'id, clipId, reviewedAt',
       collections: 'id, createdAt',
     });
+    // v3: index `source.url` on its own. The compound [source.url+deletedAt]
+    // never indexes active cards (IndexedDB skips records with an undefined
+    // second key), so `where('source.url')` silently returned nothing and page
+    // highlights / duplicate-page detection could never find their clips.
+    this.version(3).stores({
+      clips: 'id, createdAt, updatedAt, deletedAt, collectionId, source.url, [source.url+deletedAt]',
+      reviews: 'id, clipId, reviewedAt',
+      collections: 'id, createdAt',
+    });
   }
 }
 
@@ -32,7 +42,13 @@ export async function purgeOldTrash(now = Date.now()): Promise<number> {
   const cutoff = now - TRASH_RETENTION_DAYS * DAY;
   const old = await db.clips.where('deletedAt').below(cutoff).toArray();
   const ids = old.filter((c) => c.deletedAt !== undefined).map((c) => c.id);
-  if (ids.length) await db.clips.bulkDelete(ids);
+  if (ids.length) {
+    await db.transaction('rw', db.clips, db.reviews, async () => {
+      await db.clips.bulkDelete(ids);
+      await db.reviews.where('clipId').anyOf(ids).delete();
+    });
+    notifyDataChanged();
+  }
   return ids.length;
 }
 
@@ -51,6 +67,7 @@ export async function createClip(input: SaveClipData): Promise<Clip> {
     updatedAt: now,
   };
   await db.clips.add(clip);
+  notifyDataChanged();
   return clip;
 }
 
@@ -63,6 +80,7 @@ export async function updateClip(
   const next = { ...clip, ...patch, updatedAt: Date.now() };
   if (patch.collectionId === undefined && 'collectionId' in patch) delete next.collectionId;
   await db.clips.put(next);
+  notifyDataChanged();
 }
 
 // ---------- collections ----------
@@ -77,11 +95,13 @@ export async function createCollection(name: string): Promise<Collection> {
   const now = Date.now();
   const c: Collection = { id: newId(), name: name.trim(), createdAt: now, updatedAt: now };
   await db.collections.add(c);
+  notifyDataChanged();
   return c;
 }
 
 export async function renameCollection(id: string, name: string): Promise<void> {
   await db.collections.update(id, { name: name.trim(), updatedAt: Date.now() });
+  notifyDataChanged();
 }
 
 /** Soft-delete a collection; member clips are kept but unassigned, tombstones sync. */
@@ -96,10 +116,34 @@ export async function deleteCollection(id: string): Promise<void> {
     }
     await db.collections.update(id, { deletedAt: now, updatedAt: now });
   });
+  notifyDataChanged();
 }
 
 export async function softDelete(id: string): Promise<void> {
   await db.clips.update(id, { deletedAt: Date.now(), updatedAt: Date.now() });
+  notifyDataChanged();
+}
+
+/** Hard delete one card (trash only). */
+export async function deleteClipForever(id: string): Promise<void> {
+  await db.transaction('rw', db.clips, db.reviews, async () => {
+    await db.clips.delete(id);
+    await db.reviews.where('clipId').equals(id).delete();
+  });
+  notifyDataChanged();
+}
+
+/** Hard delete every card currently in trash. */
+export async function emptyTrash(): Promise<number> {
+  const ids = (await listTrash()).map((c) => c.id);
+  if (ids.length) {
+    await db.transaction('rw', db.clips, db.reviews, async () => {
+      await db.clips.bulkDelete(ids);
+      await db.reviews.where('clipId').anyOf(ids).delete();
+    });
+    notifyDataChanged();
+  }
+  return ids.length;
 }
 
 export async function restoreClip(id: string): Promise<void> {
@@ -109,12 +153,15 @@ export async function restoreClip(id: string): Promise<void> {
   delete clip.deletedAt;
   clip.updatedAt = Date.now();
   await db.clips.put(clip);
+  notifyDataChanged();
 }
 
 export async function activeClipsByUrl(url: string): Promise<Clip[]> {
   const norm = normalizeUrl(url);
   const all = await db.clips.where('source.url').equals(norm).toArray();
-  return all.filter((c) => c.deletedAt === undefined);
+  return all
+    .filter((c) => c.deletedAt === undefined)
+    .sort((a, b) => a.createdAt - b.createdAt);
 }
 
 export async function listActive(): Promise<Clip[]> {
@@ -161,6 +208,19 @@ export async function exportBundle(): Promise<ExportBundle> {
 
 export interface ImportResult { added: number; updated: number }
 
+/** Coerce a row from an old/hand-edited backup into a complete Clip. */
+function normalizeImportedClip(c: Clip): Clip {
+  return {
+    ...c,
+    kind: c.kind === 'image' || c.kind === 'page' ? c.kind : 'text',
+    note: typeof c.note === 'string' ? c.note : '',
+    tags: Array.isArray(c.tags) ? c.tags.filter((t) => typeof t === 'string' && t.trim()) : [],
+    source: { ...c.source, url: normalizeUrl(c.source.url) },
+    createdAt: Number.isFinite(c.createdAt) ? c.createdAt : Date.now(),
+    updatedAt: Number.isFinite(c.updatedAt) ? c.updatedAt : (c.createdAt ?? Date.now()),
+  };
+}
+
 /** Merge by id with last-write-wins on updatedAt. Tombstones respected. */
 export async function importBundle(bundle: ExportBundle): Promise<ImportResult> {
   let added = 0, updated = 0;
@@ -177,17 +237,19 @@ export async function importBundle(bundle: ExportBundle): Promise<ImportResult> 
     }
     for (const incoming of bundle.clips) {
       if (!incoming?.id || typeof incoming.quote !== 'string' || !incoming.source?.url) continue;
-      const existing = await db.clips.get(incoming.id);
+      const row = normalizeImportedClip(incoming);
+      const existing = await db.clips.get(row.id);
       if (!existing) {
-        await db.clips.put(incoming);
+        await db.clips.put(row);
         // tombstones sync silently; the user only counts cards they can see
-        if (incoming.deletedAt === undefined) added++;
-      } else if ((incoming.updatedAt ?? 0) > (existing.updatedAt ?? 0)) {
-        await db.clips.put(incoming);
-        if (incoming.deletedAt === undefined) updated++;
+        if (row.deletedAt === undefined) added++;
+      } else if ((row.updatedAt ?? 0) > (existing.updatedAt ?? 0)) {
+        await db.clips.put(row);
+        if (row.deletedAt === undefined) updated++;
       }
     }
   });
+  notifyDataChanged();
   return { added, updated };
 }
 
@@ -200,4 +262,14 @@ export async function logReview(clipId: string): Promise<void> {
   const d = new Date();
   const day = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
   await db.reviews.put({ id: `${clipId}:${day}`, clipId, reviewedAt: Date.now() });
+}
+
+/** Last time each card appeared in the daily review (newest review wins). */
+export async function reviewRecency(): Promise<Map<string, number>> {
+  const rows = await db.reviews.toArray();
+  const map = new Map<string, number>();
+  for (const r of rows) {
+    if (r.reviewedAt > (map.get(r.clipId) ?? 0)) map.set(r.clipId, r.reviewedAt);
+  }
+  return map;
 }
