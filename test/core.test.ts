@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { tokenize, SearchIndex } from '../src/lib/search';
-import { normalizeUrl, textFragmentUrl, siteNameOf } from '../src/lib/url';
+import { normalizePageUrl, normalizeUrl, textFragmentUrl, siteNameOf } from '../src/lib/url';
 import { clipsToMarkdown, parseBundle } from '../src/lib/export';
 import { resolveAnchor } from '../src/lib/anchor';
 import { dailyPick } from '../src/lib/db';
@@ -81,10 +81,35 @@ describe('normalizeUrl', () => {
   });
 });
 
+describe('normalizePageUrl', () => {
+  it('keeps the hash for hash-routed SPAs', () => {
+    expect(normalizePageUrl('https://a.com/app?utm_source=x#/route/a'))
+      .toBe('https://a.com/app#/route/a');
+  });
+  it('still drops tracking params', () => {
+    expect(normalizePageUrl('https://a.com/p?fbclid=1&id=3'))
+      .toBe('https://a.com/p?id=3');
+  });
+});
+
 describe('textFragmentUrl', () => {
-  it('short quote encoded whole', () => {
+  it('short quote encoded whole and keeps an ordinary hash', () => {
     const u = textFragmentUrl('https://a.com/p#x', 'hello world');
-    expect(u).toBe('https://a.com/p#:~:text=hello%20world');
+    expect(u).toBe('https://a.com/p#x:~:text=hello%20world');
+  });
+  it('adds a directive when there is no hash', () => {
+    expect(textFragmentUrl('https://a.com/p', 'hello world'))
+      .toBe('https://a.com/p#:~:text=hello%20world');
+  });
+  it('replaces an existing text directive', () => {
+    const u = textFragmentUrl('https://a.com/p#:~:text=old', 'new');
+    expect(u).toBe('https://a.com/p#:~:text=new');
+  });
+  it('uses prefix and suffix to disambiguate repeated text', () => {
+    const u = textFragmentUrl('https://a.com/p', 'apple', 'B:', ' end');
+    expect(u).toContain('B%3A-');
+    expect(u).toContain('apple');
+    expect(u).toContain('-end');
   });
   it('long quote uses start,end', () => {
     const long = Array.from({ length: 60 }, (_, i) => `word${i}`).join(' ');

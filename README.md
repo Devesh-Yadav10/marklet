@@ -8,11 +8,12 @@ Find everything again with full-text search, tags, and a quiet card wall.
 
 No account. No server. No telemetry. Your data lives in your browser.
 
-## Features (v0.6)
+## Features (v0.7)
 
-- ✂️ **Clip anywhere** — floating button on selection, context menu, or `Alt+Shift+M`
+- ✂️ **Clip anywhere** — one click saves immediately; the floating button, context menu, or `Alt+Shift+M` all work
 - 🖍 **Persistent highlights** — your clips stay highlighted when you revisit the page (CSS Custom Highlight API)
-- 💬 **Instant notes** — write a thought right after saving; the note box auto-collapses if you keep skipping it
+- 💬 **Save first, annotate after** — a page toast takes the note, tags, undo and open-library actions; an empty note never blocks the save
+- 🧭 **Source that holds up** — canonical/OG/JSON-LD metadata, hash-route binding, and Text Fragment links with prefix/suffix
 - 🔍 **Real search** — local inverted index with CJK bigram tokenization, relevance ranking, hit highlighting; whole-page clips are indexed by body text
 - 🏷 **Tags & source filters**, trash with 30-day auto-purge
 - 🗂 **Collections** — group cards into projects, filter by collection, create one straight from a card
@@ -24,7 +25,7 @@ No account. No server. No telemetry. Your data lives in your browser.
 - 👋 **First-run guide** — a quiet welcome page on install: three steps, shortcuts, and three sample cards to explore the library with
 - 🧱 **Two views** — Workbench (timeline) & Card Wall (masonry)
 - 🌙 **Daily recall** — 3 old cards in the popup, deterministic per day and spaced by your review history
-- ↩️ **Jump back** — Text Fragment links return you to the exact sentence; page and image cards open the original directly
+- ↩️ **Jump back** — Text Fragment links preserve `#/route` hashes and return to the exact sentence; page and image cards open the original directly
 - ⌨️ **Address-bar search** — type `mk` + space in the omnibox to search your cards
 - 📦 **Export/Import** — JSON backup (v2, includes collections; v1 bundles still import) & Markdown export
 - 🌗 Warm-paper light / warm-ink dark theme · 中文 & English
@@ -73,19 +74,19 @@ src/
 └─ lib/
    ├─ db.ts             # Dexie (IndexedDB) storage, soft-delete, collections, backup merge
    ├─ anchor.ts         # text anchoring: exact + prefix/suffix + offset, graceful degradation
-   ├─ clipper.ts        # readability-style article extraction for whole-page clips
+   ├─ clipper.ts        # article extraction + canonical/OG/JSON-LD metadata
    ├─ cite.ts           # GB/T 7714 / APA 7 citation export
    ├─ search.ts         # tokenizer + inverted index + IDF scoring
    ├─ sync.ts           # WebDAV client + last-write-wins merge
    ├─ export.ts         # Markdown / JSON bundle
    ├─ settings.ts       # chrome.storage.local preferences
-   └─ url.ts            # normalization + Text Fragment links
+   └─ url.ts            # canonical/page URL normalization + Text Fragment links
 ```
 
 **Design decisions**
 
 - Content scripts never touch IndexedDB directly — all data flows through the background worker (single writer).
-- Highlights use the CSS Custom Highlight API where available: zero DOM mutation, SPA-safe; `<mark>` wrapping is the fallback.
+- Highlights use the CSS Custom Highlight API (Chrome/Edge 116+): zero DOM mutation and no `<mark>` wrappers to pollute anchors.
 - Anchors store `exact + prefix + suffix + offset`; on page changes we re-locate by context score and silently degrade (the card is never lost).
 - Permissions: `storage`, `contextMenus`, `alarms`. No host permission up front — the optional one is requested per-server, only when you switch WebDAV sync on. No network calls otherwise.
 
@@ -100,9 +101,10 @@ Other servers: Nextcloud (`https://host/remote.php/dav/files/<user>/`), Synology
 
 ## Roadmap
 
-- v0.6 (current): reliability pass — per-page highlight lookup, live cross-page refresh, undoable delete
+- v0.7 (current): instant capture, toast notes/tags/undo, canonical metadata, hash-route binding, robust Text Fragment
+- v0.6: reliability pass — per-page highlight lookup, live cross-page refresh, undoable delete
 - v0.5: first-run guide and sample cards
-- Next: store submission (Edge first), then optional BYO-key AI
+- Next: library bulk actions and duplicate merge, then sync trust (encrypted credentials, snapshots), then optional BYO-key AI
 - P2: semantic search, backlinks, PDF & OCR, more sync targets
 
 ## Privacy

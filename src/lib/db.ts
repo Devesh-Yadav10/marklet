@@ -1,7 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type { Clip, Collection, ExportBundle, ReviewEntry, SaveClipData } from './types';
 import { newId } from './id';
-import { normalizeUrl } from './url';
+import { normalizePageUrl, normalizeUrl } from './url';
 import { notifyDataChanged } from './bus';
 
 export const TRASH_RETENTION_DAYS = 30;
@@ -31,6 +31,13 @@ export class MarkletDB extends Dexie {
       reviews: 'id, clipId, reviewedAt',
       collections: 'id, createdAt',
     });
+    // v4: hash-routed SPAs need the actual page address (hash included) as a
+    // separate key; dedupe and citations keep using the canonical `source.url`.
+    this.version(4).stores({
+      clips: 'id, createdAt, updatedAt, deletedAt, collectionId, source.url, source.pageUrl, [source.url+deletedAt]',
+      reviews: 'id, clipId, reviewedAt',
+      collections: 'id, createdAt',
+    });
   }
 }
 
@@ -54,6 +61,8 @@ export async function purgeOldTrash(now = Date.now()): Promise<number> {
 
 export async function createClip(input: SaveClipData): Promise<Clip> {
   const now = Date.now();
+  const canonical = normalizeUrl(input.source.canonicalUrl || input.source.url);
+  const pageUrl = normalizePageUrl(input.source.pageUrl || input.source.url);
   const clip: Clip = {
     id: newId(),
     kind: input.kind ?? 'text',
@@ -62,7 +71,12 @@ export async function createClip(input: SaveClipData): Promise<Clip> {
     tags: input.tags ?? [],
     ...(input.imageUrl ? { imageUrl: input.imageUrl } : {}),
     ...(input.pageContent ? { pageContent: input.pageContent } : {}),
-    source: { ...input.source, url: normalizeUrl(input.source.url) },
+    source: {
+      ...input.source,
+      url: canonical,
+      pageUrl,
+      ...(input.source.canonicalUrl ? { canonicalUrl: normalizeUrl(input.source.canonicalUrl) } : {}),
+    },
     createdAt: now,
     updatedAt: now,
   };
@@ -157,10 +171,22 @@ export async function restoreClip(id: string): Promise<void> {
 }
 
 export async function activeClipsByUrl(url: string): Promise<Clip[]> {
-  const norm = normalizeUrl(url);
-  const all = await db.clips.where('source.url').equals(norm).toArray();
-  return all
-    .filter((c) => c.deletedAt === undefined)
+  const page = normalizePageUrl(url);
+  const canonical = normalizeUrl(url);
+  // New rows bind to the actual page address (hash included). Old rows only
+  // have `source.url`, so they fall back to the canonical lookup.
+  const byPage = await db.clips.where('source.pageUrl').equals(page).toArray();
+  // Legacy rows (saved before v0.7) have no pageUrl. Only those may fall back to
+  // the canonical URL; a new row with pageUrl must not leak across SPA routes.
+  const byUrl = (await db.clips.where('source.url').equals(canonical).toArray())
+    .filter((c) => !c.source.pageUrl);
+  const seen = new Set<string>();
+  return [...byPage, ...byUrl]
+    .filter((c) => {
+      if (c.deletedAt !== undefined || seen.has(c.id)) return false;
+      seen.add(c.id);
+      return true;
+    })
     .sort((a, b) => a.createdAt - b.createdAt);
 }
 
@@ -215,7 +241,12 @@ function normalizeImportedClip(c: Clip): Clip {
     kind: c.kind === 'image' || c.kind === 'page' ? c.kind : 'text',
     note: typeof c.note === 'string' ? c.note : '',
     tags: Array.isArray(c.tags) ? c.tags.filter((t) => typeof t === 'string' && t.trim()) : [],
-    source: { ...c.source, url: normalizeUrl(c.source.url) },
+    source: {
+      ...c.source,
+      url: normalizeUrl(c.source.url),
+      ...(c.source.pageUrl ? { pageUrl: normalizePageUrl(c.source.pageUrl) } : {}),
+      ...(c.source.canonicalUrl ? { canonicalUrl: normalizeUrl(c.source.canonicalUrl) } : {}),
+    },
     createdAt: Number.isFinite(c.createdAt) ? c.createdAt : Date.now(),
     updatedAt: Number.isFinite(c.updatedAt) ? c.updatedAt : (c.createdAt ?? Date.now()),
   };

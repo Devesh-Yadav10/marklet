@@ -1,6 +1,6 @@
 const TRACKING_PARAMS = /^(utm_|fbclid$|gclid$|msclkid$|spm$|scm$|ref_src$|ref_url$|igshid$|mc_cid$|mc_eid$)/i;
 
-/** Normalize a URL for dedupe & per-page highlight lookup: drop tracking params and hash. */
+/** Normalize a URL for dedupe & citation: drop tracking params and hash. */
 export function normalizeUrl(raw: string): string {
   try {
     const u = new URL(raw);
@@ -19,21 +19,52 @@ export function normalizeUrl(raw: string): string {
   }
 }
 
-/** Build a Text Fragment URL that scrolls to & flashes the quoted text. */
-export function textFragmentUrl(url: string, exact: string, prefix?: string): string {
-  const base = url.split('#')[0];
-  const words = exact.trim().split(/\s+/);
-  let fragment: string;
-  if (exact.length <= 300) {
-    fragment = encodeURIComponent(exact.trim());
-  } else {
-    // Long quotes: use start,end form (first/last few words)
-    const start = words.slice(0, 6).join(' ');
-    const end = words.slice(-6).join(' ');
-    fragment = encodeURIComponent(start) + ',' + encodeURIComponent(end);
+/**
+ * Normalize the actual page address for highlight binding. Unlike normalizeUrl,
+ * this keeps the hash: hash-routed SPAs use it as part of the page identity.
+ */
+export function normalizePageUrl(raw: string): string {
+  const clean = normalizeUrl(raw);
+  try {
+    const hash = new URL(raw).hash;
+    return hash ? `${clean}${hash}` : clean;
+  } catch {
+    return clean;
   }
-  const prefixPart = prefix ? encodeURIComponent(prefix.slice(-20)) + '-,' : '';
-  return `${base}#:~:text=${prefixPart}${fragment}`;
+}
+
+const FRAGMENT_SHORT_LIMIT = 180;
+const FRAGMENT_EDGE = 80;
+const CONTEXT_LIMIT = 48;
+
+function compact(value: string | undefined): string {
+  return (value ?? '').replace(/\s+/gu, ' ').trim();
+}
+
+/** Build a Text Fragment URL that scrolls to & flashes the quoted text.
+ *  Preserves an ordinary hash (e.g. `#/route`) and replaces an existing
+ *  text directive instead of stacking a second one. */
+export function textFragmentUrl(url: string, exact: string, prefix?: string, suffix?: string): string {
+  const quote = compact(exact);
+  if (!quote) return url;
+
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return url;
+
+    const hash = u.hash.slice(1);
+    const ordinaryHash = hash.split(':~:')[0];
+    const selected = quote.length <= FRAGMENT_SHORT_LIMIT
+      ? encodeURIComponent(quote)
+      : `${encodeURIComponent(quote.slice(0, FRAGMENT_EDGE))},${encodeURIComponent(quote.slice(-FRAGMENT_EDGE))}`;
+    const before = compact(prefix).slice(-CONTEXT_LIMIT);
+    const after = compact(suffix).slice(0, CONTEXT_LIMIT);
+    const text = `${before ? `${encodeURIComponent(before)}-,` : ''}${selected}${after ? `,-${encodeURIComponent(after)}` : ''}`;
+    u.hash = `${ordinaryHash ? `${ordinaryHash}:~:` : ':~:'}text=${text}`;
+    return u.toString();
+  } catch {
+    return url;
+  }
 }
 
 export function siteNameOf(url: string): string {

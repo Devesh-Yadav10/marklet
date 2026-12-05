@@ -56,26 +56,148 @@ function blockText(el: Element): string {
 }
 
 export interface PageMeta {
+  /** Canonical URL when the page declares one, otherwise the current URL. */
+  url: string;
+  canonicalUrl?: string;
   title: string;
+  siteName?: string;
   author?: string;
   publishedAt?: number;
 }
 
-/** Author / publish date / title shared by article clips and text citations. */
+type JsonRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function flattenJsonLd(value: unknown, out: JsonRecord[]): void {
+  if (Array.isArray(value)) {
+    value.forEach((v) => flattenJsonLd(v, out));
+  } else if (isRecord(value)) {
+    out.push(value);
+    if (value['@graph']) flattenJsonLd(value['@graph'], out);
+  }
+}
+
+function jsonLdRecords(): JsonRecord[] {
+  const out: JsonRecord[] = [];
+  document.querySelectorAll('script[type="application/ld+json"]').forEach((node) => {
+    try {
+      flattenJsonLd(JSON.parse(node.textContent ?? ''), out);
+    } catch {
+      // One broken block must not discard the rest of the page's metadata.
+    }
+  });
+  return out;
+}
+
+function jsonLdTypeScore(record: JsonRecord): number {
+  const raw = record['@type'];
+  const types = (Array.isArray(raw) ? raw : [raw]).filter((t): t is string => typeof t === 'string');
+  if (types.some((t) => /^(Article|NewsArticle|BlogPosting|Report|ScholarlyArticle|TechArticle)$/i.test(t))) return 3;
+  if (types.some((t) => /^(WebPage|ItemPage|AboutPage)$/i.test(t))) return 2;
+  if (types.some((t) => /^(WebSite|Organization|Person)$/i.test(t))) return 1;
+  return 0;
+}
+
+function bestJsonLd(): JsonRecord | undefined {
+  return jsonLdRecords().sort((a, b) => jsonLdTypeScore(b) - jsonLdTypeScore(a))[0];
+}
+
+function jsonLdText(record: JsonRecord | undefined, keys: string[]): string | undefined {
+  if (!record) return undefined;
+  for (const key of keys) {
+    const v = record[key];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+    if (isRecord(v) && typeof v.name === 'string' && v.name.trim()) return v.name.trim();
+  }
+  return undefined;
+}
+
+function resolveHttpUrl(raw: string | null | undefined, base: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw.trim(), base);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function cleanTitle(title: string, siteName?: string): string {
+  let out = title.replace(/\s+/g, ' ').trim();
+  if (!siteName) return out;
+  const site = siteName.replace(/\s+/g, ' ').trim();
+  if (!site || site.length < 2) return out;
+  const escaped = site.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  out = out.replace(new RegExp(`\\s*[|·—–\\-]\\s*${escaped}\\s*$`, 'i'), '').trim();
+  out = out.replace(new RegExp(`^\\s*${escaped}\\s*[|·—–\\-]\\s*`, 'i'), '').trim();
+  return out || title.trim();
+}
+
+function hostName(url: string): string | undefined {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '') || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Author / publish date / title / canonical URL shared by all clip kinds. */
 export function pageMeta(): PageMeta {
-  const title =
-    metaContent(['meta[property="og:title"]', 'meta[name="twitter:title"]']) ||
-    document.querySelector('h1')?.textContent?.trim() ||
+  const base = location.href;
+  const ld = bestJsonLd();
+
+  const canonicalHref = document.querySelector('link[rel~="canonical" i]')?.getAttribute('href');
+  const canonical = resolveHttpUrl(canonicalHref, base);
+  const ogUrl = resolveHttpUrl(metaContent(['meta[property="og:url"]']), base);
+  const twitterUrl = resolveHttpUrl(metaContent(['meta[name="twitter:url"]']), base);
+  const url = canonical || ogUrl || twitterUrl || base;
+
+  const siteName =
+    metaContent(['meta[property="og:site_name"]', 'meta[name="application-name"]']) ||
+    jsonLdText(ld, ['publisher', 'isPartOf']) ||
+    metaContent(['meta[name="twitter:site"]'])?.replace(/^@/, '') ||
+    hostName(url);
+
+  const rawTitle =
+    metaContent([
+      'meta[property="og:title"]',
+      'meta[name="twitter:title"]',
+    ]) ||
+    jsonLdText(ld, ['headline', 'name']) ||
+    metaContent(['meta[name="title"]', '[itemprop="headline"]']) ||
+    document.querySelector('article h1, h1')?.textContent?.trim() ||
     document.title;
 
-  const author = metaContent([
-    'meta[name="author"]', 'meta[property="article:author"]', '[itemprop="author"] [itemprop="name"]',
-  ]);
-  const publishedRaw = metaContent([
-    'meta[property="article:published_time"]', 'meta[name="publishdate"]', 'time[datetime]',
-  ]) ?? document.querySelector('time[datetime]')?.getAttribute('datetime') ?? undefined;
+  const title = cleanTitle(rawTitle, siteName);
+
+  const author =
+    metaContent(['meta[name="author"]', 'meta[property="article:author"]', '[itemprop="author"] [itemprop="name"]']) ||
+    jsonLdText(ld, ['author', 'creator']);
+
+  const publishedRaw =
+    metaContent([
+      'meta[property="article:published_time"]',
+      'meta[name="publishdate"]',
+      'meta[name="date"]',
+      '[itemprop="datePublished"]',
+      'time[datetime]',
+    ]) ||
+    jsonLdText(ld, ['datePublished', 'dateCreated']) ||
+    document.querySelector('time[datetime]')?.getAttribute('datetime') ||
+    undefined;
   const parsed = publishedRaw ? Date.parse(publishedRaw) : NaN;
-  return { title, author, publishedAt: Number.isFinite(parsed) ? parsed : undefined };
+
+  return {
+    url,
+    ...(canonical && canonical !== base ? { canonicalUrl: canonical } : {}),
+    title,
+    ...(siteName ? { siteName } : {}),
+    ...(author ? { author } : {}),
+    ...(Number.isFinite(parsed) ? { publishedAt: parsed } : {}),
+  };
 }
 
 export function extractArticle(): ExtractedPage | null {

@@ -10,7 +10,12 @@ export interface TextAnchor {
 }
 
 export interface ClipSource {
+  /** Canonical/dedupe URL (tracking params removed). */
   url: string;
+  /** Actual capture address, hash included; used to bind page highlights. */
+  pageUrl?: string;
+  /** canonical/og:url when the page declares one. */
+  canonicalUrl?: string;
   title: string;
   siteName?: string;
   anchor?: TextAnchor;

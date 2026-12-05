@@ -26,12 +26,13 @@ let textMap: TextNodeMap | null = null;
 let mapDirty = true;
 /** Suppress the data-change broadcast caused by this tab's own save. */
 let localSaveAt = 0;
+let toastTimer: number | undefined;
 
 // ---------- shadow UI scaffolding ----------
 
 const STYLE = `
 :host { all: initial; }
-* { box-sizing: border-box; font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+* { box-sizing: border-box; font-family: "Helvetica Neue", "Segoe UI", "Microsoft YaHei", sans-serif; }
 .mk-btn {
   position: fixed; z-index: 2147483647; width: 30px; height: 30px;
   border: none; border-radius: 9px; cursor: pointer;
@@ -66,10 +67,49 @@ const STYLE = `
   padding: 6px 16px; font-size: 13px; font-weight: 600; cursor: pointer;
 }
 .mk-skip { background: none; border: none; color: inherit; opacity: .6; cursor: pointer; font-size: 12.5px; }
+.mk-capture {
+  position: fixed; z-index: 2147483647; width: 340px; max-width: calc(100vw - 24px);
+  background: #fffdf8; color: #26221c; border: 1px solid #e8e0d0;
+  border-radius: 12px; box-shadow: 0 10px 34px rgba(0,0,0,.2);
+  padding: 10px; display: none; font-size: 13px;
+}
+.mk-capture.dark { background: #262219; color: #ece5d8; border-color: #3d372c; }
+.mk-capture-bar { display: flex; align-items: center; gap: 4px; }
+.mk-capture-check { color: #5d8f5d; font-weight: 700; margin-right: 2px; }
+.mk-capture-label { flex: 1; font-size: 12.5px; font-weight: 600; }
+.mk-capture-act {
+  border: none; background: transparent; color: inherit; opacity: .62;
+  font-size: 12px; padding: 4px 6px; border-radius: 6px; cursor: pointer;
+}
+.mk-capture-act:hover, .mk-capture-act:focus-visible { background: rgba(245,185,66,.16); opacity: 1; }
+.mk-capture-quote {
+  margin-top: 7px; padding-left: 8px; border-left: 2px solid #f5b942;
+  color: inherit; opacity: .72; font-size: 12px; line-height: 1.55;
+  max-height: 38px; overflow: hidden;
+}
+.mk-capture-note, .mk-capture-tags {
+  width: 100%; margin-top: 8px; border: 1px solid #ddd4c2; border-radius: 8px;
+  padding: 7px 9px; font-size: 13px; background: transparent; color: inherit;
+  outline: none; resize: none;
+}
+.mk-capture.dark .mk-capture-note, .mk-capture.dark .mk-capture-tags { border-color: #4a4335; }
+.mk-capture-note { min-height: 52px; display: none; }
+.mk-capture-tags { display: none; }
+.mk-capture-note:focus, .mk-capture-tags:focus { border-color: #f5b942; }
+.mk-capture-foot { display: flex; justify-content: flex-end; margin-top: 8px; }
+.mk-capture-done {
+  background: #f5b942; color: #201c17; border: none; border-radius: 8px;
+  padding: 5px 13px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
 .mk-toast {
   position: fixed; z-index: 2147483647; left: 50%; bottom: 32px; transform: translateX(-50%);
-  background: #26221c; color: #f5efe2; padding: 8px 18px; border-radius: 20px;
+  background: #26221c; color: #f5efe2; padding: 8px 12px 8px 18px; border-radius: 20px;
   font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.3); display: none;
+  align-items: center; gap: 10px;
+}
+.mk-toast-action {
+  border: none; background: transparent; color: #f5b942; font: inherit;
+  font-weight: 600; cursor: pointer; padding: 2px 4px;
 }
 .mk-tip {
   position: fixed; z-index: 2147483647; background: #fffdf8; color: #26221c;
@@ -97,8 +137,14 @@ function ensureHost(): void {
   btn.className = 'mk-btn';
   btn.textContent = '\u275E'; // heavy double comma quote ornament
   btn.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
-  btn.addEventListener('click', (e) => { e.stopPropagation(); openPanelFromSelection(); });
+  btn.addEventListener('click', (e) => { e.stopPropagation(); void saveSelectionInstant(); });
   shadow.appendChild(btn);
+
+  const capture = document.createElement('div');
+  capture.className = 'mk-capture';
+  capture.addEventListener('keydown', (e) => e.stopPropagation());
+  capture.addEventListener('mousedown', (e) => e.stopPropagation());
+  shadow.appendChild(capture);
 
   const panel = document.createElement('div');
   panel.className = 'mk-panel';
@@ -123,16 +169,32 @@ function isDark(): boolean {
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
-function toast(text: string): void {
+function toast(text: string, action?: { label: string; run: () => void }): void {
   const el = $<HTMLElement>('.mk-toast');
-  el.textContent = text;
-  el.style.display = 'block';
-  setTimeout(() => { el.style.display = 'none'; }, 1800);
+  if (toastTimer) window.clearTimeout(toastTimer);
+  el.innerHTML = '';
+  const label = document.createElement('span');
+  label.textContent = text;
+  el.appendChild(label);
+  if (action) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mk-toast-action';
+    btn.textContent = action.label;
+    btn.addEventListener('click', () => {
+      el.style.display = 'none';
+      action.run();
+    });
+    el.appendChild(btn);
+  }
+  el.style.display = 'flex';
+  toastTimer = window.setTimeout(() => { el.style.display = 'none'; }, action ? 3200 : 1800);
 }
 
 // ---------- selection floating button ----------
 
 let lastRange: Range | null = null;
+let captureSaving = false;
 
 function onMouseUp(e: MouseEvent): void {
   if (!settings.floatButton) return;
@@ -161,106 +223,40 @@ function hideFloat(): void {
   if (btn) btn.style.display = 'none';
 }
 
-// ---------- save panel ----------
+// ---------- instant capture ----------
 
-let pendingRange: Range | null = null;
-
-async function openPanelFromSelection(): Promise<void> {
-  const range = lastRange;
-  if (!range || !range.toString().trim()) return;
-  pendingRange = range;
-  hideFloat();
-  await openPanel(range.toString(), range);
+interface CaptureState {
+  clip: Clip;
+  range: Range | null;
+  el: HTMLElement;
+  noteEl: HTMLTextAreaElement;
+  tagsEl: HTMLInputElement;
+  foot: HTMLElement;
+  noteOpen: boolean;
+  tagsOpen: boolean;
+  wrote: boolean;
+  timer?: number;
+  scroll?: () => void;
 }
 
-async function openPanel(quote: string, range: Range | null): Promise<void> {
-  ensureHost();
-  const panel = $<HTMLElement>('.mk-panel');
-  panel.classList.toggle('dark', isDark());
-  const collapseNote = settings.adaptiveNote && (await shouldCollapseNote());
-  panel.innerHTML = '';
-
-  const quoteEl = document.createElement('div');
-  quoteEl.className = 'mk-quote';
-  quoteEl.textContent = quote.length > 200 ? quote.slice(0, 200) + '…' : quote;
-  panel.appendChild(quoteEl);
-
-  const note = document.createElement('textarea');
-  note.className = 'mk-note';
-  note.placeholder = t.notePlaceholder;
-  if (collapseNote) note.style.display = 'none';
-  panel.appendChild(note);
-
-  const tags = document.createElement('input');
-  tags.className = 'mk-tags';
-  tags.placeholder = t.tagsPlaceholder;
-  if (collapseNote) tags.style.display = 'none';
-  panel.appendChild(tags);
-
-  const row = document.createElement('div');
-  row.className = 'mk-row';
-  const skip = document.createElement('button');
-  skip.className = 'mk-skip';
-  skip.textContent = collapseNote ? t.addNote : t.cancel;
-  const save = document.createElement('button');
-  save.className = 'mk-save';
-  save.textContent = t.save;
-  row.appendChild(skip);
-  row.appendChild(save);
-  panel.appendChild(row);
-
-  skip.addEventListener('click', () => {
-    if (collapseNote && note.style.display === 'none') {
-      note.style.display = '';
-      tags.style.display = '';
-      skip.textContent = t.cancel;
-      note.focus();
-    } else {
-      closePanel();
-    }
-  });
-
-  save.addEventListener('click', async () => {
-    save.disabled = true;
-    await saveSelection(quote, range, note.value.trim(), parseTags(tags.value));
-    closePanel();
-  });
-
-  // Overwrite (not add) so repeated openings never stack handlers on the shared panel.
-  panel.onkeydown = (e) => {
-    if (e.key === 'Escape') closePanel();
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save.click();
-  };
-
-  // position near range
-  const rect = range?.getBoundingClientRect();
-  panel.style.display = 'block';
-  const pw = 320, ph = panel.offsetHeight || 180;
-  let x = rect ? rect.left : window.innerWidth / 2 - pw / 2;
-  let y = rect ? rect.bottom + 8 : window.innerHeight / 2 - ph / 2;
-  x = Math.min(Math.max(x, 8), window.innerWidth - pw - 8);
-  if (y + ph > window.innerHeight - 8) y = Math.max(8, (rect?.top ?? y) - ph - 8);
-  panel.style.left = `${x}px`;
-  panel.style.top = `${y}px`;
-  if (!collapseNote) note.focus();
-}
-
-function closePanel(): void {
-  const panel = shadow?.querySelector('.mk-panel') as HTMLElement | null;
-  if (panel) panel.style.display = 'none';
-  pendingRange = null;
-}
+let capture: CaptureState | null = null;
 
 function parseTags(raw: string): string[] {
   return [...new Set(raw.split(/[,，;；\s]+/).map((s) => s.trim()).filter(Boolean))].slice(0, 8);
 }
 
-async function saveSelection(quote: string, range: Range | null, note: string, tags: string[]): Promise<void> {
-  if (note) await resetNoteSkips();
-  else if (settings.adaptiveNote) await recordNoteSkip();
+async function saveSelectionInstant(): Promise<void> {
+  if (captureSaving) return;
+  const range = lastRange?.cloneRange() ?? null;
+  if (!range || !range.toString().trim()) {
+    toast(t.noSelection);
+    return;
+  }
+  hideFloat();
 
+  const quote = range.toString().trim();
   if (mapDirty || !textMap) { textMap = buildTextMap(document.body); mapDirty = false; }
-  const anchor = range ? captureAnchor(range, textMap) : undefined;
+  const anchor = captureAnchor(range, textMap);
 
   // Same sentence, same place, saved twice: almost always a double trigger
   // rather than a second thought. Let the existing card keep the note.
@@ -268,42 +264,270 @@ async function saveSelection(quote: string, range: Range | null, note: string, t
     && c.quote === quote
     && c.source.anchor
     && Math.abs(c.source.anchor.textOffset - anchor.textOffset) <= 1)) {
-    toast(t.alreadySaved);
+    toast(t.alreadySaved, {
+      label: t.openLibrary,
+      run: () => { void chrome.runtime.sendMessage({ type: 'open-library' } satisfies Msg); },
+    });
     return;
   }
 
-  const meta = pageMeta();
-  await persistClip({
-    quote,
-    note,
-    tags,
-    source: {
-      url: location.href,
-      title: meta.title,
-      siteName: siteNameOf(location.href),
-      author: meta.author,
-      publishedAt: meta.publishedAt,
-      anchor,
-    },
-  });
+  captureSaving = true;
+  try {
+    const meta = pageMeta();
+    const clip = await persistClip({
+      quote,
+      note: '',
+      tags: [],
+      source: {
+        url: meta.url,
+        pageUrl: location.href,
+        canonicalUrl: meta.canonicalUrl,
+        title: meta.title,
+        siteName: meta.siteName || siteNameOf(meta.url),
+        author: meta.author,
+        publishedAt: meta.publishedAt,
+        anchor,
+      },
+    }, true);
+    if (clip) await showCapture(clip, range);
+  } finally {
+    captureSaving = false;
+  }
 }
 
-async function persistClip(data: SaveClipData): Promise<void> {
+function placeCapture(state: CaptureState): void {
+  const el = state.el;
+  if (!el || el.style.display === 'none') return;
+  const rect = state.range?.getBoundingClientRect();
+  const w = el.offsetWidth || 340;
+  const h = el.offsetHeight || 140;
+  let x = rect ? rect.left : window.innerWidth / 2 - w / 2;
+  let y = rect ? rect.bottom + 10 : window.innerHeight / 2 - h / 2;
+  x = Math.min(Math.max(x, 8), Math.max(8, window.innerWidth - w - 8));
+  if (y + h > window.innerHeight - 8) y = Math.max(8, (rect?.top ?? y) - h - 10);
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+}
+
+async function commitCaptureNote(state: CaptureState): Promise<void> {
+  const value = state.noteEl.value.trim();
+  if (value === state.clip.note) return;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: 'update-clip', id: state.clip.id, patch: { note: value },
+    } satisfies Msg);
+    if (res?.ok) {
+      state.clip.note = value;
+      if (value) await resetNoteSkips();
+    }
+  } catch { /* background asleep; the card keeps its previous note */ }
+}
+
+async function commitCaptureTags(state: CaptureState): Promise<void> {
+  const tags = parseTags(state.tagsEl.value);
+  if (tags.join('\u0000') === state.clip.tags.join('\u0000')) return;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: 'update-clip', id: state.clip.id, patch: { tags },
+    } satisfies Msg);
+    if (res?.ok) state.clip.tags = tags;
+  } catch { /* keep previous tags */ }
+}
+
+function pauseCapture(state: CaptureState): void {
+  if (state.timer) window.clearTimeout(state.timer);
+  state.timer = undefined;
+}
+
+function scheduleCapture(state: CaptureState): void {
+  if (capture !== state) return;
+  pauseCapture(state);
+  const delay = state.noteOpen || state.tagsOpen ? 8000 : 4200;
+  state.timer = window.setTimeout(() => {
+    if (capture === state) void finalizeCapture('auto');
+  }, delay);
+}
+
+async function finalizeCapture(reason: 'neutral' | 'explicit' | 'auto'): Promise<void> {
+  const state = capture;
+  if (!state) return;
+  capture = null;
+  pauseCapture(state);
+  if (state.scroll) {
+    window.removeEventListener('scroll', state.scroll, true);
+    window.removeEventListener('resize', state.scroll);
+  }
+
+  const empty = !state.noteEl.value.trim();
+  if (state.noteOpen) await commitCaptureNote(state);
+  if (state.tagsOpen) await commitCaptureTags(state);
+
+  // Only an explicit empty teardown counts toward the adaptive collapse. A new
+  // save replacing the toast is neutral; scrolling is not counted either.
+  if (reason !== 'neutral' && state.noteOpen && empty && settings.adaptiveNote) {
+    await recordNoteSkip();
+  }
+
+  state.el.style.display = 'none';
+  state.el.innerHTML = '';
+}
+
+async function showCapture(clip: Clip, range: Range | null): Promise<void> {
+  await finalizeCapture('neutral');
+  ensureHost();
+  const el = $<HTMLElement>('.mk-capture');
+  el.classList.toggle('dark', isDark());
+  el.innerHTML = '';
+
+  const collapse = settings.adaptiveNote && (await shouldCollapseNote());
+  const state: CaptureState = {
+    clip, range, el,
+    noteEl: document.createElement('textarea'),
+    tagsEl: document.createElement('input'),
+    foot: document.createElement('div'),
+    noteOpen: !collapse,
+    tagsOpen: false,
+    wrote: false,
+  };
+
+  const bar = document.createElement('div');
+  bar.className = 'mk-capture-bar';
+  const check = document.createElement('span');
+  check.className = 'mk-capture-check';
+  check.textContent = '✓';
+  const label = document.createElement('span');
+  label.className = 'mk-capture-label';
+  label.textContent = t.saved;
+  bar.append(check, label);
+
+  const action = (text: string, fn: () => void) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mk-capture-act';
+    b.textContent = text;
+    b.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
+    bar.appendChild(b);
+    return b;
+  };
+
+  action(t.addNote, () => {
+    state.noteOpen = !state.noteOpen;
+    state.noteEl.style.display = state.noteOpen ? 'block' : 'none';
+    state.foot.style.display = state.noteOpen || state.tagsOpen ? 'flex' : 'none';
+    if (state.noteOpen) state.noteEl.focus();
+    scheduleCapture(state);
+  });
+  action(t.tagsAction, () => {
+    state.tagsOpen = !state.tagsOpen;
+    state.tagsEl.style.display = state.tagsOpen ? 'block' : 'none';
+    state.foot.style.display = state.noteOpen || state.tagsOpen ? 'flex' : 'none';
+    if (state.tagsOpen) state.tagsEl.focus();
+    scheduleCapture(state);
+  });
+  action(t.undoAction, () => {
+    void (async () => {
+      await finalizeCapture('neutral');
+      try {
+        await chrome.runtime.sendMessage({ type: 'delete-clip', id: clip.id } satisfies Msg);
+        clips = clips.filter((c) => c.id !== clip.id);
+        renderHighlights();
+        toast(t.trashed);
+      } catch { toast(t.saveFailed); }
+    })();
+  });
+  action(t.openLibrary, () => {
+    void finalizeCapture('neutral');
+    void chrome.runtime.sendMessage({ type: 'open-library' } satisfies Msg);
+  });
+
+  const quote = document.createElement('div');
+  quote.className = 'mk-capture-quote';
+  quote.textContent = clip.quote.length > 140 ? clip.quote.slice(0, 140) + '…' : clip.quote;
+
+  state.noteEl.className = 'mk-capture-note';
+  state.noteEl.placeholder = t.notePlaceholder;
+  state.noteEl.value = clip.note;
+  state.noteEl.style.display = state.noteOpen ? 'block' : 'none';
+  state.noteEl.addEventListener('input', () => {
+    if (!state.wrote && state.noteEl.value.trim()) {
+      state.wrote = true;
+      void resetNoteSkips();
+    }
+    pauseCapture(state);
+  });
+  state.noteEl.addEventListener('focus', () => pauseCapture(state));
+  state.noteEl.addEventListener('blur', () => {
+    void commitCaptureNote(state);
+    scheduleCapture(state);
+  });
+  state.noteEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); void finalizeCapture('explicit'); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void finalizeCapture('explicit'); }
+  });
+
+  state.tagsEl.className = 'mk-capture-tags';
+  state.tagsEl.placeholder = t.tagsPlaceholder;
+  state.tagsEl.value = clip.tags.join(', ');
+  state.tagsEl.addEventListener('input', () => pauseCapture(state));
+  state.tagsEl.addEventListener('focus', () => pauseCapture(state));
+  state.tagsEl.addEventListener('blur', () => {
+    void commitCaptureTags(state);
+    scheduleCapture(state);
+  });
+  state.tagsEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); void finalizeCapture('explicit'); }
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); void finalizeCapture('explicit'); }
+  });
+
+  state.foot.className = 'mk-capture-foot';
+  state.foot.style.display = state.noteOpen || state.tagsOpen ? 'flex' : 'none';
+  const done = document.createElement('button');
+  done.type = 'button';
+  done.className = 'mk-capture-done';
+  done.textContent = t.done;
+  done.addEventListener('click', () => { void finalizeCapture('explicit'); });
+  state.foot.appendChild(done);
+
+  el.append(bar, quote, state.noteEl, state.tagsEl, state.foot);
+  el.style.display = 'block';
+  capture = state;
+
+  state.scroll = () => placeCapture(state);
+  window.addEventListener('scroll', state.scroll, true);
+  window.addEventListener('resize', state.scroll);
+
+  requestAnimationFrame(() => {
+    placeCapture(state);
+    if (state.noteOpen) state.noteEl.focus();
+  });
+  el.onmouseenter = () => pauseCapture(state);
+  el.onmouseleave = () => scheduleCapture(state);
+  scheduleCapture(state);
+}
+
+function closePanel(): void {
+  const panel = shadow?.querySelector('.mk-panel') as HTMLElement | null;
+  if (panel) panel.style.display = 'none';
+}
+
+async function persistClip(data: SaveClipData, silent = false): Promise<Clip | null> {
   // Mark before the write: the storage-change echo can arrive before sendMessage
   // resolves, and this page will repaint itself on success anyway.
   localSaveAt = Date.now();
   try {
     const res = await chrome.runtime.sendMessage({ type: 'save-clip', data } satisfies Msg);
-    if (res?.ok) {
-      toast(t.saved);
+    if (res?.ok && res.clip) {
+      if (!silent) toast(t.saved);
       clips.push(res.clip);
       localSaveAt = Date.now();
       if (data.kind === undefined || data.kind === 'text') renderHighlights();
-    } else {
-      toast(t.saveFailed);
+      return res.clip as Clip;
     }
+    toast(t.saveFailed);
+    return null;
   } catch {
     toast(t.saveFailed);
+    return null;
   }
 }
 
@@ -374,8 +598,13 @@ function saveImage(srcUrl: string): void {
     tags,
     imageUrl: srcUrl,
     source: {
-      url: location.href, title: meta.title, siteName: siteNameOf(location.href),
-      author: meta.author, publishedAt: meta.publishedAt,
+      url: meta.url,
+      pageUrl: location.href,
+      canonicalUrl: meta.canonicalUrl,
+      title: meta.title,
+      siteName: meta.siteName || siteNameOf(meta.url),
+      author: meta.author,
+      publishedAt: meta.publishedAt,
     },
   }));
 }
@@ -384,6 +613,7 @@ function clipPage(): void {
   if (clips.some((c) => c.kind === 'page')) { toast(t.pageAlreadyClipped); return; }
   const article = extractArticle();
   if (!article) { toast(t.clipPageFailed); return; }
+  const meta = pageMeta();
   // The extractor usually starts with the <h1>, which is already the card title.
   const rawBody = article.text.replace(/^\s+/, '');
   const body = rawBody.startsWith(article.title)
@@ -397,9 +627,11 @@ function clipPage(): void {
     tags,
     pageContent: body,
     source: {
-      url: location.href,
+      url: meta.url,
+      pageUrl: location.href,
+      canonicalUrl: meta.canonicalUrl,
       title: article.title,
-      siteName: siteNameOf(location.href),
+      siteName: meta.siteName || siteNameOf(meta.url),
       author: article.author,
       publishedAt: article.publishedAt,
     },
@@ -501,7 +733,12 @@ function onClick(e: MouseEvent): void {
   }
   const link = document.createElement('a');
   link.className = 'mk-tip-src';
-  link.href = textFragmentUrl(clip.source.url, clip.quote, clip.source.anchor?.prefix);
+  link.href = textFragmentUrl(
+    clip.source.pageUrl || clip.source.url,
+    clip.quote,
+    clip.source.anchor?.prefix,
+    clip.source.anchor?.suffix,
+  );
   link.textContent = t.openSource;
   link.target = '_blank';
   link.rel = 'noopener';
@@ -523,6 +760,9 @@ async function loadAndRender(): Promise<void> {
       clips = res.clips;
       mapDirty = true;
       renderHighlights();
+      if (capture && !clips.some((c) => c.id === capture?.clip.id)) {
+        void finalizeCapture('neutral');
+      }
     }
   } catch { /* background asleep; retry on next event */ }
 }
@@ -568,7 +808,11 @@ async function init(): Promise<void> {
 
   document.addEventListener('mouseup', onMouseUp, true);
   document.addEventListener('mousedown', (e) => {
-    if (!host.contains(e.target as Node)) { hideFloat(); closePanel(); }
+    if (!host.contains(e.target as Node)) {
+      hideFloat();
+      closePanel();
+      void finalizeCapture('explicit');
+    }
   }, true);
   document.addEventListener('click', onClick, true);
   document.addEventListener('scroll', hideFloat, { capture: true, passive: true });
@@ -578,7 +822,7 @@ async function init(): Promise<void> {
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed && sel.toString().trim()) {
         lastRange = sel.getRangeAt(0).cloneRange();
-        void openPanelFromSelection();
+        void saveSelectionInstant();
         sendResponse({ ok: true });
       } else {
         toast(t.noSelection);
@@ -613,6 +857,7 @@ async function init(): Promise<void> {
     if (now !== lastUrl) {
       lastUrl = now;
       clips = [];
+      void finalizeCapture('neutral');
       if (supportsHighlightAPI) { try { (CSS as any).highlights.delete(HIGHLIGHT_NAME); } catch {} }
       void loadAndRender();
     }
