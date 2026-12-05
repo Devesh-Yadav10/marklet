@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.9.0 — 2026-12-05
+
+「信任」：同步从“能跑”变成“敢把数据交出去”。这一版不新增摘录能力，只补同步的安全边界、可解释性和可恢复性。
+
+### Added
+- **应用密码加密**：WebCrypto AES-GCM 256 加密后写入 `chrome.storage.local`；PBKDF2-SHA-256 100,000 次派生密钥，salt 单独保存。旧版明文密码在首次读取设置时自动迁移并从 `marklet_settings` 删除。
+- **跨上下文同步锁**：Web Locks `marklet-sync` + `ifAvailable`；并发触发时只有一个执行，其余返回 `busy`，不会重复拉取/上传。
+- **同步历史**：最近 20 次同步尝试，成功与失败都记录；包含新增/更新/总数、是否上传、冲突数、耗时、每日快照 id 与快照上传错误。
+- **每日快照与恢复**：本地 IndexedDB 保存快照，按天去重（`daily-YYYY-MM-DD`），最多 20 份；每次成功同步上传 `<folder>/snapshots/YYYY-MM-DD.json`。
+- **恢复预览**：恢复前展示卡片新增/更新/移除/未变、活跃/墓碑数、集合增改删，以及最多 6 条样例；确认后才写入。
+- **Checkpoint 与一次撤销**：恢复前自动保存当前数据为 checkpoint；恢复后 toast 提供一次“撤销恢复”。
+- **集合冲突**：集合改名/删除与卡片冲突分开入队，设置页可对比本地/云端并选择保留哪一边；队列上限 50 条。
+- **墓碑裁剪覆盖集合**：超过 30 天的卡片与集合墓碑会同时裁掉，避免回收站清理后又被远端拉回。
+- **设置页同步详情**：上次同步结果、新增/更新/总数、耗时、每日快照状态、快照上传失败提示、上次恢复可撤销条。
+
+### Changed
+- `SyncResult` 增加 `snapshotId` 与 `durationMs`；`conflicts` 现在包含卡片冲突与集合冲突。
+- `SyncStatus` 增加 `lastSnapshotAt`、`lastSnapshotError`、`lastDurationMs`、`lastHistoryId`。
+- Dexie 升级到 v5，新增 `snapshots` 表；`restoreBundle` 在单事务内整体替换卡片与集合。
+- 导出备份仍然只包含 `clips` 与 `collections`，不包含设置、密码或同步状态。
+- 版本号统一到 0.9.0（manifest / package.json / package-lock.json）。
+
+### Security note
+这层加密解决的是“明文密码出现在 storage 导出、DevTools 或备份里”，不是“浏览器 profile 被攻破后的保险库”。密钥材料来自扩展运行时 id 与本地 salt，任何能在扩展上下文里执行的代码仍可解密；需要抗本地攻击时应改用用户口令或系统钥匙串，这是后续版本的事。
+
+### Verified
+- `npm run typecheck` 通过；`npm test` 81 项全绿（core 38 + sync 28 + duplicates 10 + snapshots 5）；`npm run build` 通过。
+- 无头 Chrome 158 + 两个独立 profile（A/B）加载同一 WebDAV：
+  - 明文密码迁移后，`marklet_settings.sync` 无 `password`，`marklet_sync_password` / `marklet_secret_salt` 存在。
+  - A/B 基础同步 2 张卡片；集合改名冲突入队，UI 分别验证“保留本地”和“保留云端”都能消解。
+  - 快照恢复预览显示 `+0 ~0 -1`，确认后卡片从 3 张回到 2 张，checkpoint 写入，撤销后回到 3 张。
+  - 6 个并发 `sync-now`：1 个成功，5 个 `busy`，历史只新增 1 条。
+  - 导出 `marklet-backup-2026-12-05.json` 不含 `password` / `app-pass`，仅含 `app/version/exportedAt/clips/collections`。
+- 远端生成 `marklet-backup.json` 与 `snapshots/2026-12-05.json`。
+
 ## 0.8.0 — 2026-12-05
 
 「库」从一张卡片列表变成可以整理、批量处理、去重和追溯的知识库。捕捉链路没有改，这一版把注意力放在“存下来之后”。

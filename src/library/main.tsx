@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { Clip, Collection, SyncSettings, SyncStatus } from '../lib/types';
+import type { Clip, Collection, SyncSettings, SyncStatus, SyncHistoryEntry, SnapshotMeta, RestoreRecord } from '../lib/types';
 import {
   listActive, listTrash, softDelete, restoreClip, updateClip,
   softDeleteMany, restoreMany, mergeClips, undoMerge,
@@ -19,8 +19,15 @@ import {
 } from '../lib/export';
 import { clipsToCitations } from '../lib/cite';
 import { seedDemoCards } from '../lib/demo';
-import { originPattern, listConflicts, resolveConflict } from '../lib/sync';
-import type { SyncConflict, ConflictAction } from '../lib/sync';
+import {
+  originPattern, listConflicts, resolveConflict, listCollectionConflicts, resolveCollectionConflict,
+  listSyncHistory,
+} from '../lib/sync';
+import type { SyncConflict, ConflictAction, CollectionConflict, CollectionConflictAction } from '../lib/sync';
+import {
+  listSnapshots, previewSnapshot, restoreSnapshot, undoLastRestore, getLastRestore,
+} from '../lib/snapshots';
+import type { RestorePreview } from '../lib/snapshots';
 import { useSettings, ClipMeta, markHits, dateLabel, dateHeading, timeLabel, useToast, fmt, hitSnippet } from '../ui/common';
 import type { ShowToast } from '../ui/common';
 import { onDataChanged } from '../lib/bus';
@@ -241,7 +248,15 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
   const [sync, setSync] = useState<SyncSettings>(settings.sync);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({});
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
+  const [collectionConflicts, setCollectionConflicts] = useState<CollectionConflict[]>([]);
   const [conflictOpen, setConflictOpen] = useState(false);
+  const [history, setHistory] = useState<SyncHistoryEntry[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([]);
+  const [snapshotOpen, setSnapshotOpen] = useState(false);
+  const [restorePreview, setRestorePreview] = useState<RestorePreview | null>(null);
+  const [lastRestore, setLastRestore] = useState<RestoreRecord | null>(null);
+  const [restoring, setRestoring] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { setSync(settings.sync); }, [settings.sync]);
@@ -249,7 +264,14 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
   const refreshStatus = useCallback(async () => {
     const r = await chrome.runtime.sendMessage({ type: 'get-sync-status' });
     if (r?.ok) setSyncStatus(r.status as SyncStatus);
-    setConflicts(await listConflicts());
+    const [clipConflicts, colConflicts, hist, snaps, restore] = await Promise.all([
+      listConflicts(), listCollectionConflicts(), listSyncHistory(), listSnapshots(), getLastRestore(),
+    ]);
+    setConflicts(clipConflicts);
+    setCollectionConflicts(colConflicts);
+    setHistory(hist);
+    setSnapshots(snaps);
+    setLastRestore(restore);
   }, []);
 
   useEffect(() => {
@@ -320,14 +342,72 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
 
   const resolve = async (clipId: string, action: ConflictAction) => {
     await resolveConflict(clipId, action);
-    const left = await listConflicts();
+    const [left, leftCols] = await Promise.all([listConflicts(), listCollectionConflicts()]);
     setConflicts(left);
-    if (!left.length) setConflictOpen(false);
+    setCollectionConflicts(leftCols);
+    if (!left.length && !leftCols.length) setConflictOpen(false);
     onChanged();
     showToast(t.conflictResolved);
     if (sync.enabled) {
       await chrome.runtime.sendMessage({ type: 'sync-now' });
       await refreshStatus();
+    }
+  };
+
+  const resolveCollection = async (collectionId: string, action: CollectionConflictAction) => {
+    await resolveCollectionConflict(collectionId, action);
+    const [left, leftCols] = await Promise.all([listConflicts(), listCollectionConflicts()]);
+    setConflicts(left);
+    setCollectionConflicts(leftCols);
+    if (!left.length && !leftCols.length) setConflictOpen(false);
+    onChanged();
+    showToast(t.conflictResolved);
+    if (sync.enabled) {
+      await chrome.runtime.sendMessage({ type: 'sync-now' });
+      await refreshStatus();
+    }
+  };
+
+  const openSnapshot = async (meta: SnapshotMeta) => {
+    const preview = await previewSnapshot(meta.id);
+    if (preview) setRestorePreview(preview);
+  };
+
+  const doRestore = async () => {
+    if (!restorePreview || restoring) return;
+    if (!confirm(t.snapshotConfirm)) return;
+    setRestoring(true);
+    try {
+      const result = await restoreSnapshot(restorePreview.snapshot.id);
+      if (!result) { showToast(t.snapshotFailed); return; }
+      setRestorePreview(null);
+      setSnapshotOpen(false);
+      onChanged();
+      await refreshStatus();
+      showToast(t.snapshotRestored, {
+        label: t.snapshotUndo,
+        onClick: async () => {
+          const ok = await undoLastRestore();
+          if (ok) {
+            onChanged();
+            await refreshStatus();
+            showToast(t.snapshotUndone);
+          }
+        },
+      });
+    } catch {
+      showToast(t.snapshotFailed);
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const undoRestore = async () => {
+    const ok = await undoLastRestore();
+    if (ok) {
+      onChanged();
+      await refreshStatus();
+      showToast(t.snapshotUndone);
     }
   };
 
@@ -340,6 +420,8 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
           a: syncStatus.added ?? 0, b: syncStatus.updated ?? 0, c: syncStatus.total ?? 0,
         })}`
         : t.syncNever;
+  const last = history[0];
+  const totalConflicts = conflicts.length + collectionConflicts.length;
 
   const doExportJson = async () => {
     const bundle = await exportBundle();
@@ -449,7 +531,7 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
         </div>
         <div className="settings-row settings-row-wide">
           <label>{t.syncPassword}</label>
-          <input className="input" type="password" autoComplete="current-password" value={sync.password}
+          <input className="input" type="password" autoComplete="current-password" value={sync.password ?? ''}
             onChange={(e) => setSync({ ...sync, password: e.target.value })}
             onBlur={(e) => void saveSync({ password: e.target.value })} />
         </div>
@@ -467,15 +549,42 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
             <option value={60}>60</option>
           </select>
         </Row>
-        <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
+        <div className="sync-actions">
           <button className="btn btn-primary" onClick={() => void doSyncNow()} disabled={syncStatus.running}>
             {syncStatus.running ? t.syncRunning : t.syncNow}
           </button>
-          <span className="settings-note" style={{ margin: 0 }}>{syncLine}</span>
+          <button className="btn btn-sm" onClick={() => setHistoryOpen(true)}>{t.syncHistory}</button>
+          <button className="btn btn-sm" onClick={() => { setRestorePreview(null); setSnapshotOpen(true); }}>
+            {t.syncSnapshotEntry}
+          </button>
         </div>
-        {conflicts.length > 0 && (
+        <div className="sync-status-line">
+          <span className="settings-note" style={{ margin: 0 }}>{syncLine}</span>
+          {last && <button className="linklike" onClick={() => setHistoryOpen(true)}>{t.syncDetails}</button>}
+        </div>
+        {last && (
+          <div className="sync-last-detail">
+            <span>{t.syncLastDetail}</span>
+            <span>{last.ok ? t.syncHistoryOk : t.syncHistoryFailed}</span>
+            <span>{fmt(t.syncStats, { a: last.added, b: last.updated, c: last.total })}</span>
+            <span>{last.durationMs ?? 0} ms</span>
+            {last.snapshotId && <span>{t.snapshotDaily}</span>}
+          </div>
+        )}
+        {syncStatus.lastSnapshotError && (
+          <p className="settings-note sync-warn">
+            {fmt(t.syncSnapshotError, { e: syncStatus.lastSnapshotError })}
+          </p>
+        )}
+        {lastRestore && (
+          <div className="sync-restore-banner">
+            <span>{fmt(t.snapshotLastRestore, { d: new Date(lastRestore.at).toLocaleString() })}</span>
+            <button className="btn btn-sm" onClick={() => void undoRestore()}>{t.snapshotUndo}</button>
+          </div>
+        )}
+        {totalConflicts > 0 && (
           <div className="conflict-banner">
-            <span>{fmt(t.conflictCount, { n: conflicts.length })}</span>
+            <span>{fmt(t.conflictCount, { n: totalConflicts })}</span>
             <button className="btn btn-sm" onClick={() => setConflictOpen(true)}>{t.conflictReview}</button>
           </div>
         )}
@@ -509,7 +618,41 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
             </div>
             <p className="settings-note" style={{ padding: '0 18px 10px' }}>{t.conflictHint}</p>
             <div className="modal-body">
-              {conflicts.length === 0 && <p className="settings-note">{t.empty}</p>}
+              {conflicts.length === 0 && collectionConflicts.length === 0 && <p className="settings-note">{t.empty}</p>}
+              {collectionConflicts.length > 0 && (
+                <div className="conflict-section-title">{t.conflictCollection}</div>
+              )}
+              {collectionConflicts.map((c) => {
+                const localDeleted = c.local.deletedAt !== undefined;
+                const remoteDeleted = c.remote.deletedAt !== undefined;
+                return (
+                  <div className="conflict-item" key={c.collectionId}>
+                    <div className="conflict-meta">{t.conflictCollectionHint}</div>
+                    <div className="conflict-diff">
+                      <div className="conflict-side">
+                        <div className="conflict-side-head">
+                          {t.conflictLocal}{localDeleted ? ` · ${t.conflictCollectionDeleted}` : ''}
+                        </div>
+                        <div>{localDeleted ? t.conflictCollectionDeleted : c.local.name}</div>
+                      </div>
+                      <div className="conflict-side">
+                        <div className="conflict-side-head">
+                          {t.conflictRemote}{remoteDeleted ? ` · ${t.conflictCollectionDeleted}` : ''}
+                        </div>
+                        <div>{remoteDeleted ? t.conflictCollectionDeleted : c.remote.name}</div>
+                      </div>
+                    </div>
+                    <div className="conflict-actions">
+                      <button className="btn btn-sm" onClick={() => void resolveCollection(c.collectionId, 'local')}>
+                        {t.conflictKeepLocal}
+                      </button>
+                      <button className="btn btn-sm" onClick={() => void resolveCollection(c.collectionId, 'remote')}>
+                        {t.conflictKeepRemote}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
               {conflicts.map((c) => {
                 const localDeleted = c.local.deletedAt !== undefined;
                 const remoteDeleted = c.remote.deletedAt !== undefined;
@@ -549,6 +692,125 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
                   </div>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {historyOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true"
+          onClick={(e) => { if (e.target === e.currentTarget) setHistoryOpen(false); }}>
+          <div className="modal history-modal">
+            <div className="modal-head">
+              <strong>{t.syncHistory}</strong>
+              <button className="btn btn-sm" onClick={() => setHistoryOpen(false)}>{t.close}</button>
+            </div>
+            <p className="settings-note" style={{ padding: '0 18px 10px' }}>{t.syncHistoryHint}</p>
+            <div className="modal-body">
+              {history.length === 0 && <p className="settings-note">{t.syncHistoryEmpty}</p>}
+              {history.map((h) => (
+                <div className={`history-row ${h.ok ? 'ok' : 'fail'}`} key={h.id}>
+                  <div className="history-row-head">
+                    <strong>{h.ok ? t.syncHistoryOk : t.syncHistoryFailed}</strong>
+                    <span>{new Date(h.at).toLocaleString()}</span>
+                  </div>
+                  {h.ok ? (
+                    <div className="history-row-meta">
+                      <span>{fmt(t.syncStats, { a: h.added, b: h.updated, c: h.total })}</span>
+                      <span>{h.durationMs ?? 0} ms</span>
+                      {h.conflicts > 0 && <span>{fmt(t.conflictCount, { n: h.conflicts })}</span>}
+                      {h.snapshotId && <span>{t.snapshotDaily}</span>}
+                    </div>
+                  ) : (
+                    <div className="history-row-meta">
+                      <span>{fmt(t.syncFailed, { e: errText(h.error) })}</span>
+                      {h.errorDetail && <span>{cut(h.errorDetail, 100)}</span>}
+                    </div>
+                  )}
+                  {h.snapshotError && <div className="history-row-warn">{fmt(t.syncSnapshotError, { e: h.snapshotError })}</div>}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {snapshotOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true"
+          onClick={(e) => { if (e.target === e.currentTarget) { setSnapshotOpen(false); setRestorePreview(null); } }}>
+          <div className="modal snapshot-modal">
+            <div className="modal-head">
+              <strong>{restorePreview ? t.snapshotPreviewTitle : t.snapshotTitle}</strong>
+              <button className="btn btn-sm" onClick={() => { setSnapshotOpen(false); setRestorePreview(null); }}>
+                {t.close}
+              </button>
+            </div>
+            <p className="settings-note" style={{ padding: '0 18px 10px' }}>
+              {restorePreview ? t.snapshotPreviewHint : t.snapshotHint}
+            </p>
+            <div className="modal-body">
+              {restorePreview ? (
+                <div className="snapshot-preview">
+                  <div className="snapshot-preview-date">
+                    {new Date(restorePreview.snapshot.createdAt).toLocaleString()}
+                  </div>
+                  <div className="snapshot-diff-stats">
+                    <span className="plus">+{restorePreview.diff.added}</span>
+                    <span className="tilde">~{restorePreview.diff.updated}</span>
+                    <span className="minus">-{restorePreview.diff.removed}</span>
+                    <span>{fmt(t.snapshotActive, { n: restorePreview.diff.active })}</span>
+                  </div>
+                  <div className="snapshot-collection-diff">
+                    {fmt(t.snapshotCollections, {
+                      a: restorePreview.diff.collectionsAdded,
+                      b: restorePreview.diff.collectionsUpdated,
+                      c: restorePreview.diff.collectionsRemoved,
+                    })}
+                  </div>
+                  {restorePreview.diff.samples.length > 0 && (
+                    <div className="snapshot-samples">
+                      {restorePreview.diff.samples.map((item, i) => (
+                        <div className="snapshot-sample" key={`${item.type}-${item.id}-${i}`}>
+                          <span className={`snapshot-mark ${item.type}`}>
+                            {item.type === 'added' ? '+' : item.type === 'updated' ? '~' : '-'}
+                          </span>
+                          <span>{cut(item.quote, 100)}</span>
+                          {item.type === 'collection' && <em>{t.conflictCollection}</em>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {restorePreview.diff.added + restorePreview.diff.updated + restorePreview.diff.removed === 0 &&
+                    restorePreview.diff.collectionsAdded + restorePreview.diff.collectionsUpdated + restorePreview.diff.collectionsRemoved === 0 && (
+                    <p className="settings-note">{t.snapshotNoChanges}</p>
+                  )}
+                  <div className="snapshot-preview-actions">
+                    <button className="btn" onClick={() => setRestorePreview(null)}>{t.cancel}</button>
+                    <button className="btn btn-primary" onClick={() => void doRestore()} disabled={restoring}>
+                      {restoring ? t.snapshotRestoring : t.snapshotRestore}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {snapshots.length === 0 && <p className="settings-note">{t.snapshotEmpty}</p>}
+                  {snapshots.map((snap) => (
+                    <div className="snapshot-row" key={snap.id}>
+                      <div>
+                        <div className="snapshot-row-head">
+                          <strong>{snap.reason === 'checkpoint' ? t.snapshotCheckpoint : t.snapshotDaily}</strong>
+                          <span>{new Date(snap.createdAt).toLocaleString()}</span>
+                        </div>
+                        <div className="snapshot-row-meta">
+                          <span>{fmt(t.cardsCount, { n: snap.clips })}</span>
+                          <span>{fmt(t.collectionsCount, { n: snap.collections })}</span>
+                        </div>
+                      </div>
+                      <button className="btn btn-sm" onClick={() => void openSnapshot(snap)}>{t.snapshotRestore}</button>
+                    </div>
+                  ))}
+                </>
+              )}
             </div>
           </div>
         </div>

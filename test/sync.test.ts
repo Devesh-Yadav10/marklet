@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   mergeBundles, fileUrl, folderUrl, normalizeBase, folderSegments, originPattern,
   detectConflicts, clipFingerprint, pruneExpiredTombstones,
+  detectCollectionConflicts, collectionFingerprint,
 } from '../src/lib/sync';
 import type { Clip, Collection, ExportBundle, SyncSettings } from '../src/lib/types';
 
@@ -100,6 +101,14 @@ describe('tombstone pruning', () => {
     const tomb = clip('a', now - DAY, { deletedAt: now - DAY });
     expect(pruneExpiredTombstones(bundle([tomb]), now).clips).toHaveLength(1);
   });
+
+  it('also prunes expired collection tombstones', () => {
+    const old: Collection = { id: 'old', name: 'old', createdAt: 1, deletedAt: now - 40 * DAY };
+    const fresh: Collection = { id: 'fresh', name: 'fresh', createdAt: 1, deletedAt: now - DAY };
+    const live: Collection = { id: 'live', name: 'live', createdAt: 1 };
+    const out = pruneExpiredTombstones(bundle([], [old, fresh, live]), now);
+    expect(out.collections!.map((c) => c.id).sort()).toEqual(['fresh', 'live']);
+  });
 });
 
 describe('WebDAV addresses', () => {
@@ -168,5 +177,54 @@ describe('sync conflicts', () => {
     const b = clip('a', 2, { tags: ['y', 'x'] });
     expect(clipFingerprint(a)).toBe(clipFingerprint(b));
     expect(clipFingerprint(a)).not.toBe(clipFingerprint(clip('a', 1, { note: 'diff' })));
+  });
+});
+
+describe('collection conflicts', () => {
+  const LAST = 1000;
+  const col = (id: string, name: string, updatedAt: number, deletedAt?: number): Collection => ({
+    id, name, createdAt: 1, updatedAt, ...(deletedAt ? { deletedAt } : {}),
+  });
+
+  it('flags two simultaneous renames', () => {
+    const found = detectCollectionConflicts(
+      bundle([], [col('c1', '本地名', 1200)]),
+      bundle([], [col('c1', '云端名', 1300)]),
+      LAST,
+    );
+    expect(found).toHaveLength(1);
+    expect(found[0].local.name).toBe('本地名');
+    expect(found[0].remote.name).toBe('云端名');
+  });
+
+  it('ignores a rename on only one side', () => {
+    expect(detectCollectionConflicts(
+      bundle([], [col('c1', '本地名', 1200)]),
+      bundle([], [col('c1', '本地名', 900)]),
+      LAST,
+    )).toHaveLength(0);
+  });
+
+  it('ignores identical names even when both timestamps moved', () => {
+    expect(detectCollectionConflicts(
+      bundle([], [col('c1', '同名', 1200)]),
+      bundle([], [col('c1', '同名', 1300)]),
+      LAST,
+    )).toHaveLength(0);
+  });
+
+  it('treats delete-vs-rename as a conflict', () => {
+    const found = detectCollectionConflicts(
+      bundle([], [col('c1', '待删', 1200, 1200)]),
+      bundle([], [col('c1', '改过名', 1300)]),
+      LAST,
+    );
+    expect(found).toHaveLength(1);
+    expect(found[0].local.deletedAt).toBe(1200);
+  });
+
+  it('fingerprint ignores timestamps but catches name/delete changes', () => {
+    expect(collectionFingerprint(col('c', 'A', 1))).toBe(collectionFingerprint(col('c', 'A', 9)));
+    expect(collectionFingerprint(col('c', 'A', 1))).not.toBe(collectionFingerprint(col('c', 'B', 1)));
   });
 });

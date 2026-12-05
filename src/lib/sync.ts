@@ -1,7 +1,8 @@
-import type { Clip, Collection, ExportBundle, SyncSettings, SyncStatus } from './types';
+import type { Clip, Collection, ExportBundle, SyncHistoryEntry, SyncSettings, SyncStatus } from './types';
 import { db, exportBundle, importBundle, isExportBundle } from './db';
 import { newId } from './id';
 import { getSettings } from './settings';
+import { createDailySnapshot } from './snapshots';
 
 export const SYNC_FILE = 'marklet-backup.json';
 const STATUS_KEY = 'marklet_sync_status';
@@ -84,6 +85,9 @@ export function pruneExpiredTombstones(bundle: ExportBundle, now = Date.now()): 
   return {
     ...bundle,
     clips: bundle.clips.filter((c) => c.deletedAt === undefined || c.deletedAt >= cutoff),
+    collections: (bundle.collections ?? []).filter(
+      (c) => c.deletedAt === undefined || c.deletedAt >= cutoff,
+    ),
   };
 }
 
@@ -194,6 +198,84 @@ export async function clearConflicts(): Promise<void> {
   await chrome.storage.local.remove(CONFLICTS_KEY);
 }
 
+// ---------- collection conflicts ----------
+
+export interface CollectionConflict {
+  collectionId: string;
+  local: Collection;
+  remote: Collection;
+  detectedAt: number;
+}
+
+export type CollectionConflictAction = 'local' | 'remote';
+
+const COLLECTION_CONFLICTS_KEY = 'marklet_sync_collection_conflicts';
+
+/** Rename/delete fingerprint; createdAt is not user-editable content. */
+export function collectionFingerprint(c: Collection): string {
+  return JSON.stringify({ n: c.name, d: c.deletedAt ?? 0 });
+}
+
+/** Rename-vs-rename and rename-vs-delete both need a human decision. */
+export function detectCollectionConflicts(
+  local: ExportBundle,
+  remote: ExportBundle | null,
+  lastSyncAt?: number,
+): CollectionConflict[] {
+  if (!remote || !lastSyncAt) return [];
+  const remoteById = new Map((remote.collections ?? []).map((c) => [c.id, c]));
+  const now = Date.now();
+  const out: CollectionConflict[] = [];
+  for (const l of local.collections ?? []) {
+    const r = remoteById.get(l.id);
+    if (!r) continue;
+    const lt = l.updatedAt ?? l.createdAt ?? 0;
+    const rt = r.updatedAt ?? r.createdAt ?? 0;
+    if (lt <= lastSyncAt || rt <= lastSyncAt) continue;
+    if (collectionFingerprint(l) === collectionFingerprint(r)) continue;
+    out.push({ collectionId: l.id, local: l, remote: r, detectedAt: now });
+  }
+  return out;
+}
+
+export async function listCollectionConflicts(): Promise<CollectionConflict[]> {
+  const obj = await chrome.storage.local.get(COLLECTION_CONFLICTS_KEY);
+  const list = (obj[COLLECTION_CONFLICTS_KEY] as CollectionConflict[] | undefined) ?? [];
+  return [...list].sort((a, b) => b.detectedAt - a.detectedAt);
+}
+
+async function saveCollectionConflicts(list: CollectionConflict[]): Promise<void> {
+  const capped = [...list]
+    .sort((a, b) => b.detectedAt - a.detectedAt)
+    .slice(0, CONFLICT_LIMIT);
+  await chrome.storage.local.set({ [COLLECTION_CONFLICTS_KEY]: capped });
+}
+
+async function enqueueCollectionConflicts(found: CollectionConflict[]): Promise<void> {
+  if (!found.length) return;
+  const cur = await listCollectionConflicts();
+  const byId = new Map(cur.map((c) => [c.collectionId, c]));
+  for (const c of found) byId.set(c.collectionId, c);
+  await saveCollectionConflicts([...byId.values()]);
+}
+
+export async function resolveCollectionConflict(
+  collectionId: string,
+  action: CollectionConflictAction,
+): Promise<void> {
+  const list = await listCollectionConflicts();
+  const item = list.find((c) => c.collectionId === collectionId);
+  if (!item) return;
+  const now = Date.now();
+  const chosen = action === 'local' ? item.local : item.remote;
+  await db.collections.put({ ...chosen, updatedAt: now });
+  await saveCollectionConflicts(list.filter((c) => c.collectionId !== collectionId));
+}
+
+export async function clearCollectionConflicts(): Promise<void> {
+  await chrome.storage.local.remove(COLLECTION_CONFLICTS_KEY);
+}
+
 // ---------- WebDAV plumbing ----------
 
 export function normalizeBase(url: string): string {
@@ -254,7 +336,7 @@ async function dav(opts: DavOptions): Promise<Response> {
     res = await fetch(opts.url, {
       method: opts.method,
       headers: {
-        Authorization: basicAuth(cfg.username, cfg.password),
+        Authorization: basicAuth(cfg.username, cfg.password ?? ''),
         ...(opts.headers ?? {}),
       },
       ...(opts.body !== undefined ? { body: opts.body } : {}),
@@ -266,10 +348,14 @@ async function dav(opts: DavOptions): Promise<Response> {
   return res;
 }
 
-async function ensureFolder(cfg: SyncSettings): Promise<void> {
-  const segs = folderSegments(cfg.folder);
+function pathUrl(cfg: SyncSettings, segs: string[]): string {
+  const base = normalizeBase(cfg.url);
+  return `${base}/${segs.map(encodeURIComponent).join('/')}`;
+}
+
+async function ensureSegments(cfg: SyncSettings, segs: string[]): Promise<void> {
   for (let i = 1; i <= segs.length; i++) {
-    const url = folderUrl(cfg, i);
+    const url = pathUrl(cfg, segs.slice(0, i));
     const probe = await dav({ cfg, method: 'PROPFIND', url, headers: { Depth: '0' } });
     if (probe.status === 404) {
       const made = await dav({ cfg, method: 'MKCOL', url });
@@ -280,6 +366,30 @@ async function ensureFolder(cfg: SyncSettings): Promise<void> {
     } else if (![200, 207].includes(probe.status)) {
       throw new SyncError('http', `PROPFIND ${probe.status}`);
     }
+  }
+}
+
+async function ensureFolder(cfg: SyncSettings): Promise<void> {
+  await ensureSegments(cfg, folderSegments(cfg.folder));
+}
+
+const SNAPSHOT_DIR = 'snapshots';
+
+export function snapshotUrl(cfg: SyncSettings, day: string): string {
+  return pathUrl(cfg, [...folderSegments(cfg.folder), SNAPSHOT_DIR, `${day}.json`]);
+}
+
+async function pushSnapshot(cfg: SyncSettings, bundle: ExportBundle, day: string): Promise<void> {
+  await ensureSegments(cfg, [...folderSegments(cfg.folder), SNAPSHOT_DIR]);
+  const res = await dav({
+    cfg,
+    method: 'PUT',
+    url: snapshotUrl(cfg, day),
+    body: JSON.stringify(bundle),
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+  if (![200, 201, 204].includes(res.status)) {
+    throw new SyncError('http', `snapshot PUT ${res.status}`);
   }
 }
 
@@ -336,9 +446,32 @@ export async function setSyncStatus(patch: Partial<SyncStatus>): Promise<SyncSta
   return next;
 }
 
+// ---------- history ----------
+
+const HISTORY_KEY = 'marklet_sync_history';
+export const SYNC_HISTORY_LIMIT = 20;
+
+export async function listSyncHistory(): Promise<SyncHistoryEntry[]> {
+  const obj = await chrome.storage.local.get(HISTORY_KEY);
+  const rows = (obj[HISTORY_KEY] as SyncHistoryEntry[] | undefined) ?? [];
+  return [...rows].sort((a, b) => b.at - a.at).slice(0, SYNC_HISTORY_LIMIT);
+}
+
+async function addSyncHistory(entry: Omit<SyncHistoryEntry, 'id'>): Promise<SyncHistoryEntry> {
+  const item: SyncHistoryEntry = { ...entry, id: newId() };
+  const list = await listSyncHistory();
+  await chrome.storage.local.set({ [HISTORY_KEY]: [item, ...list].slice(0, SYNC_HISTORY_LIMIT) });
+  return item;
+}
+
+export async function clearSyncHistory(): Promise<void> {
+  await chrome.storage.local.remove(HISTORY_KEY);
+}
+
 // ---------- run ----------
 
 let running = false;
+const LOCK_NAME = 'marklet-sync';
 
 export interface SyncResult {
   added: number;
@@ -347,6 +480,8 @@ export interface SyncResult {
   pushed: boolean;
   /** Newly detected conflicts this run (queued for review). */
   conflicts: number;
+  snapshotId?: string;
+  durationMs: number;
 }
 
 export function isSyncing(): boolean {
@@ -354,49 +489,134 @@ export function isSyncing(): boolean {
 }
 
 /**
+ * Cross-context mutex. The library page, popup and service worker share one
+ * extension origin, but not one JavaScript heap, so a module-level boolean is
+ * not enough. Web Locks are atomic and released automatically if a worker
+ * dies. Without Web Locks (non-Chromium test hosts) we can only guard this
+ * context with `running`; that fallback does not span contexts.
+ */
+async function withSyncLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = (globalThis.navigator as unknown as { locks?: any })?.locks;
+  if (locks?.request) {
+    return locks.request(LOCK_NAME, { ifAvailable: true }, async (lock: unknown) => {
+      if (!lock) throw new SyncError('busy');
+      running = true;
+      try {
+        return await fn();
+      } finally {
+        running = false;
+      }
+    });
+  }
+  if (running) throw new SyncError('busy');
+  running = true;
+  try {
+    return await fn();
+  } finally {
+    running = false;
+  }
+}
+
+/**
  * Pull → merge → write back. Safe to call repeatedly: identical content skips
  * the upload, and conflicts resolve per record by updatedAt.
  */
 export async function runSync(cfg: SyncSettings): Promise<SyncResult> {
-  if (running) throw new SyncError('busy');
   if (!cfg.url || !cfg.username || !cfg.password) throw new SyncError('config', 'incomplete');
-  running = true;
-  await setSyncStatus({ running: true });
-  try {
-    await assertPermission(cfg);
-    await ensureFolder(cfg);
-    const remote = await pull(cfg);
-    const local = await exportBundle();
-    const { lastSyncAt } = await getSyncStatus();
-    const found = detectConflicts(local, remote, lastSyncAt);
-    await enqueueConflicts(found);
-    const merged = pruneExpiredTombstones(mergeBundles(local, remote));
-    const { added, updated } = await importBundle(merged);
+  return withSyncLock(async () => {
+    const started = Date.now();
+    await setSyncStatus({ running: true });
+    const historyBase: Omit<SyncHistoryEntry, 'id'> = {
+      at: started, ok: false, added: 0, updated: 0, total: 0, pushed: false,
+      conflicts: 0, durationMs: 0,
+    };
+    try {
+      await assertPermission(cfg);
+      await ensureFolder(cfg);
+      const remote = await pull(cfg);
+      const local = await exportBundle();
+      const { lastSyncAt } = await getSyncStatus();
+      const found = detectConflicts(local, remote, lastSyncAt);
+      const foundCollections = detectCollectionConflicts(local, remote, lastSyncAt);
+      await enqueueConflicts(found);
+      await enqueueCollectionConflicts(foundCollections);
+      const merged = pruneExpiredTombstones(mergeBundles(local, remote));
+      const { added, updated } = await importBundle(merged);
 
-    let pushed = false;
-    if (!remote || !sameContent(remote, merged)) {
-      await push(cfg, merged);
-      pushed = true;
+      let pushed = false;
+      if (!remote || !sameContent(remote, merged)) {
+        await push(cfg, merged);
+        pushed = true;
+      }
+
+      // Local + WebDAV daily snapshot. A backup failure must not discard a
+      // successful data sync, so it is recorded separately in status/history.
+      let snapshotId: string | undefined;
+      let snapshotError: string | undefined;
+      try {
+        const snap = await createDailySnapshot(merged);
+        snapshotId = snap.id;
+        try {
+          await pushSnapshot(cfg, merged, snap.day);
+        } catch (e) {
+          snapshotError = e instanceof Error ? e.message : String(e);
+        }
+      } catch (e) {
+        snapshotError = e instanceof Error ? e.message : String(e);
+      }
+
+      const total = merged.clips.filter((c) => c.deletedAt === undefined).length;
+      const conflicts = found.length + foundCollections.length;
+      const durationMs = Date.now() - started;
+      await setSyncStatus({
+        running: false,
+        lastSyncAt: Date.now(),
+        lastError: undefined,
+        lastErrorDetail: undefined,
+        added,
+        updated,
+        total,
+        lastSnapshotAt: snapshotId ? Date.now() : undefined,
+        lastSnapshotError: snapshotError,
+        lastDurationMs: durationMs,
+      });
+      const item = await addSyncHistory({
+        ...historyBase,
+        at: Date.now(),
+        ok: true,
+        added,
+        updated,
+        total,
+        pushed,
+        conflicts,
+        snapshotId,
+        snapshotError,
+        durationMs,
+      });
+      await setSyncStatus({ lastHistoryId: item.id });
+      return { added, updated, total, pushed, conflicts, snapshotId, durationMs };
+    } catch (e) {
+      const err = e instanceof SyncError ? e : new SyncError('network', e instanceof Error ? e.message : String(e));
+      const durationMs = Date.now() - started;
+      await setSyncStatus({
+        running: false,
+        lastError: err.code,
+        lastErrorDetail: err.message,
+        lastDurationMs: durationMs,
+      });
+      if (err.code !== 'busy') {
+        await addSyncHistory({
+          ...historyBase,
+          at: Date.now(),
+          ok: false,
+          error: err.code,
+          errorDetail: err.message,
+          durationMs,
+        });
+      }
+      throw err;
     }
-
-    const total = merged.clips.filter((c) => c.deletedAt === undefined).length;
-    await setSyncStatus({
-      running: false,
-      lastSyncAt: Date.now(),
-      lastError: undefined,
-      lastErrorDetail: undefined,
-      added,
-      updated,
-      total,
-    });
-    return { added, updated, total, pushed, conflicts: found.length };
-  } catch (e) {
-    const err = e instanceof SyncError ? e : new SyncError('network', e instanceof Error ? e.message : String(e));
-    await setSyncStatus({ running: false, lastError: err.code, lastErrorDetail: err.message });
-    throw err;
-  } finally {
-    running = false;
-  }
+  });
 }
 
 /** Sync using the stored settings; no-op when sync is off or incomplete. */

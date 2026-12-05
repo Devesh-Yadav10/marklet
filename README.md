@@ -8,7 +8,7 @@ Find everything again with full-text search, tags, and a quiet card wall.
 
 No account. No server. No telemetry. Your data lives in your browser.
 
-## Features (v0.8)
+## Features (v0.9)
 
 - ✂️ **Clip anywhere** — one click saves immediately; the floating button, context menu, or `Alt+Shift+M` all work
 - 🖍 **Persistent highlights** — your clips stay highlighted when you revisit the page (CSS Custom Highlight API)
@@ -21,7 +21,12 @@ No account. No server. No telemetry. Your data lives in your browser.
 - 🖼 **Image clips** — right-click any picture to keep it with its alt text and source page
 - 🧾 **Citation export** — GB/T 7714-2015 or APA 7 bibliography from your library, one entry per source URL
 - ☁️ **WebDAV sync** — 坚果云 / Nextcloud / Synology / any WebDAV: one JSON bundle in a folder, last-write-wins merge, tombstones so deleted cards stay deleted, 5–60 min auto-sync, first sync asks for host permission only for your server
-- 🔀 **Conflict review** — when both devices edited the same card, keep this device, keep the cloud copy, or keep both; nothing is overwritten silently
+- 🔐 **Encrypted app password** — AES-GCM 256 at rest; legacy plaintext passwords migrate on first read; exports never include credentials
+- 🔒 **One sync at a time** — Web Locks mutex; a second trigger returns `busy` instead of racing the first
+- 🕘 **Sync history & last-run detail** — the last 20 attempts, success or failure, with counts, duration, conflicts and snapshot status
+- 🗓 **Daily snapshots** — one local snapshot per day, uploaded to `<folder>/snapshots/YYYY-MM-DD.json`; keep the latest 20
+- ↩️ **Restore with preview** — diff before writing, automatic checkpoint, and one undo after a restore
+- 🔀 **Conflict review** — when both devices edited the same card or collection, keep this device or the cloud copy; nothing is overwritten silently
 - 👋 **First-run guide** — a quiet welcome page on install: three steps, shortcuts, and three sample cards to explore the library with
 - 🧱 **Two views** — Workbench (day-grouped timeline with exact times) & Card Wall (masonry)
 - 🎛 **Filter presets** — All / No note / Last 7 days / Duplicates, stacked on top of collection, tag and source filters
@@ -83,9 +88,11 @@ src/
    ├─ clipper.ts        # article extraction + canonical/OG/JSON-LD metadata
    ├─ cite.ts           # GB/T 7714 / APA 7 citation export
    ├─ search.ts         # tokenizer + inverted index + IDF scoring
-   ├─ sync.ts           # WebDAV client + last-write-wins merge
+   ├─ sync.ts           # WebDAV client, lock, history, conflicts, tombstones
+   ├─ snapshots.ts      # daily snapshots, diff, restore, checkpoint/undo
+   ├─ crypto.ts         # AES-GCM helpers for credentials at rest
    ├─ export.ts         # Markdown / JSON bundle
-   ├─ settings.ts       # chrome.storage.local preferences
+   ├─ settings.ts       # chrome.storage.local preferences + password migration
    └─ url.ts            # canonical/page URL normalization + Text Fragment links
 ```
 
@@ -101,22 +108,24 @@ src/
 1. 坚果云 → 账户信息 → 安全选项 → **添加应用密码**
 2. Marklet → 设置 → 同步（WebDAV）: server `https://dav.jianguoyun.com/dav/`, your account, that app password
 3. Toggle **自动同步** — the first time Chrome asks for access to that server only (`dav.jianguoyun.com`), not every site
-4. The bundle lives at `<server>/<folder>/marklet-backup.json`; `folder` defaults to `marklet`
+4. The bundle lives at `<server>/<folder>/marklet-backup.json`; daily snapshots go to `<folder>/snapshots/YYYY-MM-DD.json`; `folder` defaults to `marklet`
+5. The app password is encrypted before it touches `chrome.storage.local`, and it is never part of a JSON export
 
 Other servers: Nextcloud (`https://host/remote.php/dav/files/<user>/`), Synology, Alist, or a self-hosted WebDAV over plain `http://`.
 
 ## Roadmap
 
-- v0.8 (current): library timeline, filter presets, selection + bulk export/delete, duplicate merge, full-card edit, stats & revisit
+- v0.9 (current): encrypted credentials, cross-context sync lock, history, daily snapshots + restore/undo, collection conflicts, collection tombstone pruning
+- v0.8: library timeline, filter presets, selection + bulk export/delete, duplicate merge, full-card edit, stats & revisit
 - v0.7: instant capture, toast notes/tags/undo, canonical metadata, hash-route binding, robust Text Fragment
 - v0.6: reliability pass — per-page highlight lookup, live cross-page refresh, undoable delete
 - v0.5: first-run guide and sample cards
-- Next: sync trust (encrypted credentials, snapshots), then optional BYO-key AI
+- Next: optional BYO-key AI, then semantic search / backlinks
 - P2: semantic search, backlinks, PDF & OCR, more sync targets
 
 ## Privacy
 
-No account, no Marklet servers, no telemetry. Clips and notes stay in IndexedDB; WebDAV sync only talks to the server you configure. Details: [docs/privacy.md](docs/privacy.md).
+No account, no Marklet servers, no telemetry. Clips and notes stay in IndexedDB; WebDAV sync only talks to the server you configure. The WebDAV password is encrypted at rest, but the key is derived from the extension runtime id + a local salt: this keeps plaintext out of storage dumps, not out of a compromised browser profile. Details: [docs/privacy.md](docs/privacy.md).
 
 ## License
 

@@ -1,6 +1,8 @@
 import { DEFAULT_SETTINGS, DEFAULT_SYNC, type Settings, type SyncSettings } from './types';
+import { getSecret, removeSecret, setSecret } from './crypto';
 
 const KEY = 'marklet_settings';
+const SECRET_KEY = 'marklet_sync_password';
 
 /** `sync` accepts a partial patch so callers never have to resend every field. */
 export type SettingsPatch = Partial<Omit<Settings, 'sync'>> & { sync?: Partial<SyncSettings> };
@@ -14,19 +16,51 @@ function normalize(raw?: Partial<Settings>): Settings {
   };
 }
 
-export async function getSettings(): Promise<Settings> {
+async function readRaw(): Promise<Settings> {
   const obj = await chrome.storage.local.get(KEY);
   return normalize(obj[KEY] as Partial<Settings> | undefined);
 }
 
+/** Never persist the plaintext password field, even if a caller sends it. */
+function withoutPassword(s: Settings): Settings {
+  const sync = { ...s.sync };
+  delete sync.password;
+  return { ...s, sync };
+}
+
+async function migratePlaintext(raw: Settings): Promise<Settings> {
+  if (!('password' in raw.sync)) return raw;
+  const plain = raw.sync.password;
+  // Existing installs (<=0.8) stored the password in plain text. Move it into
+  // the encrypted secret slot once, then remove it from marklet_settings.
+  if (plain && (await getSecret<string>(SECRET_KEY)) === null) {
+    await setSecret(SECRET_KEY, plain);
+  }
+  const safe = withoutPassword(raw);
+  await chrome.storage.local.set({ [KEY]: safe });
+  return safe;
+}
+
+export async function getSettings(): Promise<Settings> {
+  const raw = await migratePlaintext(await readRaw());
+  const password = (await getSecret<string>(SECRET_KEY)) ?? '';
+  return { ...raw, sync: { ...raw.sync, password } };
+}
+
 export async function setSettings(patch: SettingsPatch): Promise<Settings> {
-  const cur = await getSettings();
+  const current = await getSettings();
   const next: Settings = {
-    ...cur,
+    ...current,
     ...patch,
-    sync: { ...cur.sync, ...(patch.sync ?? {}) },
+    sync: { ...current.sync, ...(patch.sync ?? {}) },
   };
-  await chrome.storage.local.set({ [KEY]: next });
+
+  if (patch.sync && 'password' in patch.sync) {
+    if (next.sync.password) await setSecret(SECRET_KEY, next.sync.password);
+    else await removeSecret(SECRET_KEY);
+  }
+
+  await chrome.storage.local.set({ [KEY]: withoutPassword(next) });
   return next;
 }
 
@@ -36,7 +70,8 @@ export function onSettingsChanged(cb: (s: Settings) => void): () => void {
     area: string,
   ) => {
     if (area === 'local' && changes[KEY]) {
-      cb({ ...DEFAULT_SETTINGS, ...(changes[KEY].newValue as Partial<Settings>) });
+      // Decrypt asynchronously; the raw value intentionally has no password.
+      void getSettings().then(cb);
     }
   };
   chrome.storage.onChanged.addListener(listener);

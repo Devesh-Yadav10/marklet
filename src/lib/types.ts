@@ -68,8 +68,8 @@ export interface SyncSettings {
   /** WebDAV root, e.g. https://dav.jianguoyun.com/dav/ */
   url: string;
   username: string;
-  /** App password, never an account password */
-  password: string;
+  /** App password. Runtime only — stored encrypted as a WebCrypto secret. */
+  password?: string;
   /** Remote folder holding marklet-backup.json */
   folder: string;
   /** Auto-sync period in minutes */
@@ -80,7 +80,6 @@ export const DEFAULT_SYNC: SyncSettings = {
   enabled: false,
   url: '',
   username: '',
-  password: '',
   folder: 'marklet',
   intervalMinutes: 15,
 };
@@ -94,6 +93,10 @@ export interface SyncStatus {
   updated?: number;
   total?: number;
   running?: boolean;
+  lastSnapshotAt?: number;
+  lastSnapshotError?: string;
+  lastDurationMs?: number;
+  lastHistoryId?: string;
 }
 
 export interface Settings {
@@ -123,6 +126,46 @@ export interface ExportBundle {
   exportedAt: number;
   clips: Clip[];
   collections?: Collection[];
+}
+
+export interface SyncHistoryEntry {
+  id: string;
+  at: number;
+  ok: boolean;
+  error?: string;
+  errorDetail?: string;
+  added: number;
+  updated: number;
+  total: number;
+  pushed: boolean;
+  conflicts: number;
+  snapshotId?: string;
+  snapshotError?: string;
+  durationMs?: number;
+}
+
+export interface Snapshot {
+  id: string;
+  /** Local calendar day, YYYY-MM-DD. */
+  day: string;
+  createdAt: number;
+  reason: 'daily' | 'checkpoint' | 'manual';
+  bundle: ExportBundle;
+}
+
+export interface SnapshotMeta {
+  id: string;
+  day: string;
+  createdAt: number;
+  reason: Snapshot['reason'];
+  clips: number;
+  collections: number;
+}
+
+export interface RestoreRecord {
+  checkpointId: string;
+  snapshotId: string;
+  at: number;
 }
 
 export interface SaveClipData {

@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie';
-import type { Clip, Collection, ExportBundle, ReviewEntry, SaveClipData } from './types';
+import type { Clip, Collection, ExportBundle, ReviewEntry, SaveClipData, Snapshot } from './types';
 import { newId } from './id';
 import { normalizePageUrl, normalizeUrl } from './url';
 import { notifyDataChanged } from './bus';
@@ -11,6 +11,7 @@ export class MarkletDB extends Dexie {
   clips!: Table<Clip, string>;
   reviews!: Table<ReviewEntry, string>;
   collections!: Table<Collection, string>;
+  snapshots!: Table<Snapshot, string>;
 
   constructor() {
     super('marklet');
@@ -38,6 +39,13 @@ export class MarkletDB extends Dexie {
       clips: 'id, createdAt, updatedAt, deletedAt, collectionId, source.url, source.pageUrl, [source.url+deletedAt]',
       reviews: 'id, clipId, reviewedAt',
       collections: 'id, createdAt',
+    });
+    // v5: local daily snapshots and pre-restore checkpoints.
+    this.version(5).stores({
+      clips: 'id, createdAt, updatedAt, deletedAt, collectionId, source.url, source.pageUrl, [source.url+deletedAt]',
+      reviews: 'id, clipId, reviewedAt',
+      collections: 'id, createdAt',
+      snapshots: 'id, createdAt, day',
     });
   }
 }
@@ -315,6 +323,18 @@ export async function exportBundle(): Promise<ExportBundle> {
   const clips = await db.clips.toArray();
   const collections = await db.collections.toArray();
   return { app: 'marklet', version: 2, exportedAt: Date.now(), clips, collections };
+}
+
+
+/** Replace the whole knowledge base with a snapshot (used by restore). */
+export async function restoreBundle(bundle: ExportBundle): Promise<void> {
+  await db.transaction('rw', db.clips, db.collections, async () => {
+    await db.clips.clear();
+    await db.collections.clear();
+    if (bundle.clips.length) await db.clips.bulkPut(bundle.clips);
+    if (bundle.collections?.length) await db.collections.bulkPut(bundle.collections);
+  });
+  notifyDataChanged();
 }
 
 export interface ImportResult { added: number; updated: number }
