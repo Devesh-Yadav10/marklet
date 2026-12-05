@@ -12,6 +12,7 @@ import {
   clipsToMarkdown, downloadText, bundleFilename, markdownFilename, parseBundle,
 } from '../lib/export';
 import { clipsToCitations } from '../lib/cite';
+import { seedDemoCards } from '../lib/demo';
 import { originPattern, listConflicts, resolveConflict } from '../lib/sync';
 import type { SyncConflict, ConflictAction } from '../lib/sync';
 import { useSettings, ClipMeta, markHits, dateLabel, useToast, fmt } from '../ui/common';
@@ -401,7 +402,12 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
         <input ref={fileRef} type="file" accept=".json,application/json" style={{ display: 'none' }}
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void doImport(f); e.target.value = ''; }} />
       </div>
-      <p className="settings-note">{t.privacyNote} · Marklet v{chrome.runtime.getManifest().version}</p>
+      <p className="settings-note">
+        {t.privacyNote} · Marklet v{chrome.runtime.getManifest().version} ·{' '}
+        <button className="linklike" onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') })}>
+          {t.guide}
+        </button>
+      </p>
 
       {conflictOpen && (
         <div className="modal-backdrop" role="dialog" aria-modal="true"
@@ -572,7 +578,21 @@ function Library() {
               </select>
               <span className="lib-count">{fmt(t.cardsCount, { n: shown.length })}</span>
             </div>
-            {shown.length === 0 && <div className="empty-state">{query || tagFilter || siteFilter || colFilter ? t.noResults : t.empty}</div>}
+            {shown.length === 0 && (
+              <div className="empty-state">
+                <p>{query || tagFilter || siteFilter || colFilter ? t.noResults : t.empty}</p>
+                {!(query || tagFilter || siteFilter || colFilter) && (
+                  <div className="empty-actions">
+                    <button className="btn btn-primary" onClick={async () => { await seedDemoCards(t); reload(); }}>
+                      {t.welcomeLoadDemo}
+                    </button>
+                    <button className="btn" onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') })}>
+                      {t.guide}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             {view === 'wall' ? (
               <div className="wall">
                 {shown.map((c) => <ClipCard key={c.id} clip={c} {...cardProps} />)}

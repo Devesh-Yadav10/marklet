@@ -175,3 +175,54 @@ select.btn { appearance: auto; }
   background: var(--ink); color: var(--bg); padding: 8px 20px; border-radius: 20px;
   font-size: 13px; z-index: 100; box-shadow: var(--shadow);
 }
+
+/* ---------- welcome / first run ---------- */
+.welcome {
+  max-width: 680px; margin: 0 auto; padding: 48px 24px 40px;
+}
+.welcome-hero { display: flex; align-items: center; gap: 16px; }
+.welcome-hero img { border-radius: 12px; }
+.welcome-hero h1 {
+  font-family: var(--serif); font-size: 34px; font-weight: 600; letter-spacing: .01em;
+}
+.welcome-tagline { color: var(--ink-soft); font-size: 14px; margin-top: 2px; }
+.welcome-lead {
+  margin-top: 30px; font-size: 13px; letter-spacing: .02em; color: var(--ink-soft);
+}
+.welcome-steps { list-style: none; margin-top: 8px; }
+.welcome-steps li {
+  display: flex; gap: 18px; padding: 18px 0; border-bottom: 1px solid var(--line);
+}
+.welcome-num {
+  font-family: var(--serif); font-size: 20px; color: var(--amber-deep);
+  min-width: 28px; padding-top: 2px;
+}
+.welcome-steps h3 { font-size: 15px; font-weight: 600; }
+.welcome-steps p { color: var(--ink-soft); font-size: 13px; margin-top: 4px; line-height: 1.7; }
+.welcome-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 26px; }
+.welcome-actions .btn { padding: 8px 18px; }
+.welcome-shortcut {
+  margin-top: 14px; font-size: 12px; color: var(--ink-soft);
+}
+.welcome-notes {
+  margin-top: 28px; padding: 14px 16px; border-left: 3px solid var(--amber);
+  background: rgba(245, 185, 66, .08); border-radius: 0 8px 8px 0;
+}
+.welcome-notes p { font-size: 12.5px; color: var(--ink-soft); line-height: 1.8; }
+.welcome-notes p + p { margin-top: 6px; }
+.welcome-pin {
+  margin-top: 18px; padding: 10px 12px; border: 1px dashed var(--line);
+  border-radius: 8px; font-size: 12px; color: var(--ink-soft);
+}
+.welcome-footer {
+  margin-top: 34px; text-align: center; font-size: 11px; color: var(--ink-soft);
+  letter-spacing: .06em;
+}
+
+.linklike {
+  background: none; border: none; padding: 0; font-size: inherit;
+  color: var(--amber-deep); text-decoration: underline; text-underline-offset: 2px;
+}
+
+.empty-state p + .empty-actions { margin-top: 14px; }
+.empty-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }

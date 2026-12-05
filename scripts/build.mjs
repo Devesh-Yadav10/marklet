@@ -38,6 +38,7 @@ await build({
   entryPoints: {
     popup: resolve(root, 'src/popup/main.tsx'),
     library: resolve(root, 'src/library/main.tsx'),
+    welcome: resolve(root, 'src/welcome/main.tsx'),
   },
   outdir: out,
   format: 'iife',
@@ -62,5 +63,6 @@ const page = (title, js) => `<!doctype html>
 `;
 writeFileSync(resolve(out, 'popup.html'), page('Marklet', 'popup.js'));
 writeFileSync(resolve(out, 'library.html'), page('Marklet Library', 'library.js'));
+writeFileSync(resolve(out, 'welcome.html'), page('Welcome to Marklet', 'welcome.js'));
 
 console.log('Marklet build complete -> dist/');
