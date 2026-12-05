@@ -1,5 +1,6 @@
 import type { Clip, Collection, ExportBundle, SyncSettings, SyncStatus } from './types';
-import { exportBundle, importBundle, isExportBundle } from './db';
+import { db, exportBundle, importBundle, isExportBundle } from './db';
+import { newId } from './id';
 import { getSettings } from './settings';
 
 export const SYNC_FILE = 'marklet-backup.json';
@@ -67,6 +68,113 @@ function sameContent(a: ExportBundle, b: ExportBundle): boolean {
   const key = (x: ExportBundle) =>
     JSON.stringify({ c: x.clips, k: x.collections ?? [] });
   return key(a) === key(b);
+}
+
+// ---------- conflicts ----------
+
+export interface SyncConflict {
+  clipId: string;
+  local: Clip;
+  remote: Clip;
+  detectedAt: number;
+}
+
+const CONFLICTS_KEY = 'marklet_sync_conflicts';
+const CONFLICT_LIMIT = 50;
+
+/** Content-only fingerprint: ignores updatedAt and tag order. */
+export function clipFingerprint(c: Clip): string {
+  return JSON.stringify({
+    k: c.kind,
+    q: c.quote,
+    n: c.note ?? '',
+    t: [...(c.tags ?? [])].sort(),
+    c: c.collectionId ?? '',
+    i: c.imageUrl ?? '',
+    p: c.pageContent ?? '',
+    u: c.source?.url ?? '',
+    ti: c.source?.title ?? '',
+    d: c.deletedAt ?? 0,
+  });
+}
+
+/**
+ * A conflict is a record both sides changed after the last successful sync,
+ * with different content. A deletion counts as a change (local delete vs
+ * remote edit), so the user decides instead of a silent last-write-wins.
+ */
+export function detectConflicts(
+  local: ExportBundle,
+  remote: ExportBundle | null,
+  lastSyncAt?: number,
+): SyncConflict[] {
+  if (!remote || !lastSyncAt) return [];
+  const remoteById = new Map((remote.clips ?? []).map((c) => [c.id, c]));
+  const now = Date.now();
+  const out: SyncConflict[] = [];
+  for (const l of local.clips ?? []) {
+    const r = remoteById.get(l.id);
+    if (!r) continue;
+    const lt = l.updatedAt ?? l.createdAt ?? 0;
+    const rt = r.updatedAt ?? r.createdAt ?? 0;
+    if (lt <= lastSyncAt || rt <= lastSyncAt) continue;
+    if (clipFingerprint(l) === clipFingerprint(r)) continue;
+    out.push({ clipId: l.id, local: l, remote: r, detectedAt: now });
+  }
+  return out;
+}
+
+export async function listConflicts(): Promise<SyncConflict[]> {
+  const obj = await chrome.storage.local.get(CONFLICTS_KEY);
+  const list = (obj[CONFLICTS_KEY] as SyncConflict[] | undefined) ?? [];
+  return [...list].sort((a, b) => b.detectedAt - a.detectedAt);
+}
+
+async function saveConflicts(list: SyncConflict[]): Promise<void> {
+  const capped = [...list]
+    .sort((a, b) => b.detectedAt - a.detectedAt)
+    .slice(0, CONFLICT_LIMIT);
+  await chrome.storage.local.set({ [CONFLICTS_KEY]: capped });
+}
+
+async function enqueueConflicts(found: SyncConflict[]): Promise<void> {
+  if (!found.length) return;
+  const cur = await listConflicts();
+  const byId = new Map(cur.map((c) => [c.clipId, c]));
+  for (const c of found) byId.set(c.clipId, c); // newest snapshot wins
+  await saveConflicts([...byId.values()]);
+}
+
+export type ConflictAction = 'local' | 'remote' | 'both';
+
+/**
+ * Apply the user's choice and bump updatedAt so the decision wins the next
+ * merge. `both` keeps whatever is already in the DB and re-adds the other
+ * side as a new card.
+ */
+export async function resolveConflict(clipId: string, action: ConflictAction): Promise<void> {
+  const list = await listConflicts();
+  const item = list.find((c) => c.clipId === clipId);
+  if (!item) return;
+  const now = Date.now();
+
+  if (action === 'local' || action === 'remote') {
+    const chosen = action === 'local' ? item.local : item.remote;
+    await db.clips.put({ ...chosen, updatedAt: now });
+  } else {
+    const current = await db.clips.get(clipId);
+    const other = current && clipFingerprint(current) === clipFingerprint(item.remote)
+      ? item.local
+      : item.remote;
+    await db.clips.put({ ...other, id: newId(), createdAt: now, updatedAt: now });
+    if (!current) await db.clips.put({ ...item.local, updatedAt: now });
+  }
+
+  await saveConflicts(list.filter((c) => c.clipId !== clipId));
+}
+
+export async function clearConflicts(): Promise<void> {
+  await chrome.storage.local.remove(CONFLICTS_KEY);
 }
 
 // ---------- WebDAV plumbing ----------
@@ -220,6 +328,8 @@ export interface SyncResult {
   updated: number;
   total: number;
   pushed: boolean;
+  /** Newly detected conflicts this run (queued for review). */
+  conflicts: number;
 }
 
 export function isSyncing(): boolean {
@@ -240,6 +350,9 @@ export async function runSync(cfg: SyncSettings): Promise<SyncResult> {
     await ensureFolder(cfg);
     const remote = await pull(cfg);
     const local = await exportBundle();
+    const { lastSyncAt } = await getSyncStatus();
+    const found = detectConflicts(local, remote, lastSyncAt);
+    await enqueueConflicts(found);
     const merged = mergeBundles(local, remote);
     const { added, updated } = await importBundle(merged);
 
@@ -259,7 +372,7 @@ export async function runSync(cfg: SyncSettings): Promise<SyncResult> {
       updated,
       total,
     });
-    return { added, updated, total, pushed };
+    return { added, updated, total, pushed, conflicts: found.length };
   } catch (e) {
     const err = e instanceof SyncError ? e : new SyncError('network', e instanceof Error ? e.message : String(e));
     await setSyncStatus({ running: false, lastError: err.code, lastErrorDetail: err.message });

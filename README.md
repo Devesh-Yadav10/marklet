@@ -20,6 +20,7 @@ No account. No server. No telemetry. Your data lives in your browser.
 - 🖼 **Image clips** — right-click any picture to keep it with its alt text and source page
 - 🧾 **Citation export** — GB/T 7714-2015 or APA 7 bibliography from your library, one entry per source URL
 - ☁️ **WebDAV sync** — 坚果云 / Nextcloud / Synology / any WebDAV: one JSON bundle in a folder, last-write-wins merge, tombstones so deleted cards stay deleted, 5–60 min auto-sync, first sync asks for host permission only for your server
+- 🔀 **Conflict review** — when both devices edited the same card, keep this device, keep the cloud copy, or keep both; nothing is overwritten silently
 - 🧱 **Two views** — Workbench (timeline) & Card Wall (masonry)
 - 🌙 **Daily recall** — 3 random old cards in the popup, deterministic per day
 - ↩️ **Jump back** — Text Fragment links return you to the exact sentence; page and image cards open the original directly
@@ -98,8 +99,8 @@ Other servers: Nextcloud (`https://host/remote.php/dav/files/<user>/`), Synology
 
 ## Roadmap
 
-- v0.3 (current): WebDAV sync with LWW merge and tombstones
-- P1 remainder: conflict review UI, optional BYO-key AI
+- v0.4 (current): conflict review for WebDAV sync
+- P1 remainder: optional BYO-key AI
 - P2: semantic search, backlinks, PDF & OCR, more sync targets
 
 ## Privacy

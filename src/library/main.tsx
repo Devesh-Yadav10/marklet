@@ -12,7 +12,8 @@ import {
   clipsToMarkdown, downloadText, bundleFilename, markdownFilename, parseBundle,
 } from '../lib/export';
 import { clipsToCitations } from '../lib/cite';
-import { originPattern } from '../lib/sync';
+import { originPattern, listConflicts, resolveConflict } from '../lib/sync';
+import type { SyncConflict, ConflictAction } from '../lib/sync';
 import { useSettings, ClipMeta, markHits, dateLabel, useToast, fmt } from '../ui/common';
 import type { Dict } from '../lib/i18n';
 
@@ -148,6 +149,8 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
   const [newName, setNewName] = useState('');
   const [sync, setSync] = useState<SyncSettings>(settings.sync);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({});
+  const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
+  const [conflictOpen, setConflictOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { setSync(settings.sync); }, [settings.sync]);
@@ -155,6 +158,7 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
   const refreshStatus = useCallback(async () => {
     const r = await chrome.runtime.sendMessage({ type: 'get-sync-status' });
     if (r?.ok) setSyncStatus(r.status as SyncStatus);
+    setConflicts(await listConflicts());
   }, []);
 
   useEffect(() => {
@@ -200,7 +204,10 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
     if (!(await ensurePermission(sync.url))) { showToast(t.syncPermissionDenied); return; }
     const r = await chrome.runtime.sendMessage({ type: 'sync-now' });
     if (r?.ok) {
-      showToast(fmt(t.syncDone, { a: r.result.added, b: r.result.updated, c: r.result.total }));
+      const done = fmt(t.syncDone, { a: r.result.added, b: r.result.updated, c: r.result.total });
+      showToast(r.result.conflicts
+        ? `${done} · ${fmt(t.conflictCount, { n: r.result.conflicts })}`
+        : done);
       onChanged();
     } else {
       showToast(fmt(t.syncFailed, { e: errText(r?.error?.code) }));
@@ -218,6 +225,19 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
     }
     await saveSync({ enabled: on });
     if (on) await doSyncNow();
+  };
+
+  const resolve = async (clipId: string, action: ConflictAction) => {
+    await resolveConflict(clipId, action);
+    const left = await listConflicts();
+    setConflicts(left);
+    if (!left.length) setConflictOpen(false);
+    onChanged();
+    showToast(t.conflictResolved);
+    if (sync.enabled) {
+      await chrome.runtime.sendMessage({ type: 'sync-now' });
+      await refreshStatus();
+    }
   };
 
   const syncLine = syncStatus.running
@@ -256,6 +276,7 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
   const Toggle = ({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) => (
     <input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} />
   );
+  const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
   return (
     <div className="settings-panel">
@@ -361,6 +382,12 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
           </button>
           <span className="settings-note" style={{ margin: 0 }}>{syncLine}</span>
         </div>
+        {conflicts.length > 0 && (
+          <div className="conflict-banner">
+            <span>{fmt(t.conflictCount, { n: conflicts.length })}</span>
+            <button className="btn btn-sm" onClick={() => setConflictOpen(true)}>{t.conflictReview}</button>
+          </div>
+        )}
         <p className="settings-note">{t.syncJianguoHint}</p>
         <p className="settings-note">{t.syncCredentialNote}</p>
       </div>
@@ -375,6 +402,61 @@ function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Col
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void doImport(f); e.target.value = ''; }} />
       </div>
       <p className="settings-note">{t.privacyNote} · Marklet v{chrome.runtime.getManifest().version}</p>
+
+      {conflictOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true"
+          onClick={(e) => { if (e.target === e.currentTarget) setConflictOpen(false); }}>
+          <div className="modal">
+            <div className="modal-head">
+              <strong>{t.conflictTitle}</strong>
+              <button className="btn btn-sm" onClick={() => setConflictOpen(false)}>{t.close}</button>
+            </div>
+            <p className="settings-note" style={{ padding: '0 18px 10px' }}>{t.conflictHint}</p>
+            <div className="modal-body">
+              {conflicts.length === 0 && <p className="settings-note">{t.empty}</p>}
+              {conflicts.map((c) => {
+                const localDeleted = c.local.deletedAt !== undefined;
+                const remoteDeleted = c.remote.deletedAt !== undefined;
+                const anyDeleted = localDeleted || remoteDeleted;
+                const title = c.local.source?.title || c.remote.source?.title || c.local.source?.url || '';
+                return (
+                  <div className="conflict-item" key={c.clipId}>
+                    <div className="conflict-meta">{cut(title, 80)}</div>
+                    <div className="conflict-quote">{cut(c.local.quote || c.remote.quote, 160)}</div>
+                    <div className="conflict-diff">
+                      <div className="conflict-side">
+                        <div className="conflict-side-head">
+                          {t.conflictLocal}{localDeleted ? ` · ${t.conflictDeleted}` : ''}
+                        </div>
+                        <div>{localDeleted ? t.conflictDeleted : (c.local.note || t.conflictNoNote)}</div>
+                      </div>
+                      <div className="conflict-side">
+                        <div className="conflict-side-head">
+                          {t.conflictRemote}{remoteDeleted ? ` · ${t.conflictDeleted}` : ''}
+                        </div>
+                        <div>{remoteDeleted ? t.conflictDeleted : (c.remote.note || t.conflictNoNote)}</div>
+                      </div>
+                    </div>
+                    <div className="conflict-actions">
+                      <button className="btn btn-sm" onClick={() => void resolve(c.clipId, 'local')}>
+                        {t.conflictKeepLocal}
+                      </button>
+                      <button className="btn btn-sm" onClick={() => void resolve(c.clipId, 'remote')}>
+                        {t.conflictKeepRemote}
+                      </button>
+                      {!anyDeleted && (
+                        <button className="btn btn-sm" onClick={() => void resolve(c.clipId, 'both')}>
+                          {t.conflictKeepBoth}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

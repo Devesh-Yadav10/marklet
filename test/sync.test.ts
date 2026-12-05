@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { mergeBundles, fileUrl, folderUrl, normalizeBase, folderSegments, originPattern } from '../src/lib/sync';
+import {
+  mergeBundles, fileUrl, folderUrl, normalizeBase, folderSegments, originPattern,
+  detectConflicts, clipFingerprint,
+} from '../src/lib/sync';
 import type { Clip, Collection, ExportBundle, SyncSettings } from '../src/lib/types';
 
 function clip(id: string, updatedAt: number, over: Partial<Clip> = {}): Clip {
@@ -103,5 +106,49 @@ describe('WebDAV addresses', () => {
   it('derives the permission origin pattern', () => {
     expect(originPattern('dav.example.com/dav/')).toBe('https://dav.example.com/*');
     expect(originPattern('http://192.168.1.9:5005/dav')).toBe('http://192.168.1.9:5005/*');
+  });
+});
+
+describe('sync conflicts', () => {
+  const LAST = 1000;
+
+  it('flags a record both sides edited after the last sync', () => {
+    const local = bundle([clip('a', 1200, { note: 'mine' })]);
+    const remote = bundle([clip('a', 1300, { note: 'theirs' })]);
+    const found = detectConflicts(local, remote, LAST);
+    expect(found).toHaveLength(1);
+    expect(found[0].local.note).toBe('mine');
+    expect(found[0].remote.note).toBe('theirs');
+  });
+
+  it('ignores a record only one side touched', () => {
+    expect(detectConflicts(bundle([clip('a', 1200)]), bundle([clip('a', 900)]), LAST)).toHaveLength(0);
+    expect(detectConflicts(bundle([clip('a', 900)]), bundle([clip('a', 1200)]), LAST)).toHaveLength(0);
+  });
+
+  it('does not flag identical content, even when both timestamps moved', () => {
+    const local = bundle([clip('a', 1200, { note: 'same' })]);
+    const remote = bundle([clip('a', 1300, { note: 'same' })]);
+    expect(detectConflicts(local, remote, LAST)).toHaveLength(0);
+  });
+
+  it('treats delete-vs-edit as a conflict', () => {
+    const local = bundle([clip('a', 1200, { deletedAt: 1200 })]);
+    const remote = bundle([clip('a', 1300, { note: 'still here' })]);
+    const found = detectConflicts(local, remote, LAST);
+    expect(found).toHaveLength(1);
+    expect(found[0].local.deletedAt).toBe(1200);
+  });
+
+  it('stays quiet on the very first sync (no baseline)', () => {
+    expect(detectConflicts(bundle([clip('a', 1200)]), bundle([clip('a', 1300)]), undefined)).toHaveLength(0);
+    expect(detectConflicts(bundle([clip('a', 1200)]), null, LAST)).toHaveLength(0);
+  });
+
+  it('fingerprint ignores updatedAt and tag order', () => {
+    const a = clip('a', 1, { tags: ['x', 'y'] });
+    const b = clip('a', 2, { tags: ['y', 'x'] });
+    expect(clipFingerprint(a)).toBe(clipFingerprint(b));
+    expect(clipFingerprint(a)).not.toBe(clipFingerprint(clip('a', 1, { note: 'diff' })));
   });
 });
