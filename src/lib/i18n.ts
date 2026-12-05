@@ -1,0 +1,143 @@
+import type { LangMode } from './types';
+
+export type Lang = 'zh' | 'en';
+
+export function resolveLang(mode: LangMode): Lang {
+  if (mode !== 'auto') return mode;
+  const ui = typeof chrome !== 'undefined' && chrome.i18n?.getUILanguage
+    ? chrome.i18n.getUILanguage()
+    : navigator.language;
+  return ui.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+}
+
+const zh = {
+  appName: 'Marklet',
+  tagline: '摘录会留在页面上，想法能搜得到',
+  save: '保存',
+  cancel: '取消',
+  close: '关闭',
+  notePlaceholder: '此刻想到什么？（可跳过）',
+  tagsPlaceholder: '标签，逗号分隔',
+  saved: '已保存',
+  saveFailed: '保存失败，请重试',
+  openLibrary: '打开卡片库',
+  quickSearch: '搜索摘录与批注…',
+  recent: '最近摘录',
+  dailyReview: '今日回顾',
+  refresh: '换一批',
+  empty: '还没有摘录。在任意网页选中一句话试试。',
+  emptyTrash: '回收站是空的',
+  noResults: '没有匹配的卡片',
+  library: '卡片库',
+  workbench: '工作台',
+  wall: '卡片墙',
+  trash: '回收站',
+  settings: '设置',
+  allTags: '全部标签',
+  allSites: '全部来源',
+  restore: '恢复',
+  deleteForever: '彻底删除',
+  emptyTrashBtn: '清空回收站',
+  confirmDelete: '彻底删除这张卡片？此操作不可撤销。',
+  confirmEmptyTrash: '清空回收站？所有卡片将被彻底删除，不可撤销。',
+  edit: '编辑',
+  copy: '复制',
+  copied: '已复制',
+  openSource: '回跳原文',
+  exportJson: '导出备份 (JSON)',
+  exportMd: '导出 Markdown',
+  importJson: '导入备份',
+  importDone: '导入完成：新增 {a} 张，更新 {b} 张',
+  importInvalid: '文件格式不正确，请选择 Marklet 导出的 JSON 备份',
+  theme: '外观',
+  themeSystem: '跟随系统',
+  themeLight: '浅色',
+  themeDark: '深色',
+  language: '语言',
+  langAuto: '自动',
+  floatButton: '选中文字时显示浮动按钮',
+  dailyReviewSetting: '弹窗中显示今日回顾',
+  adaptiveNote: '连续跳过批注后自动收起输入框',
+  privacyNote: '所有数据仅存本地，无账号、无遥测。',
+  cardsCount: '{n} 张卡片',
+  deletedDaysLeft: '{n} 天后自动清除',
+  addNote: '补写想法',
+  highlightTip: '查看摘录',
+  delete: '删除',
+  undo: '已移入回收站',
+  restrictedPage: '此页面不支持摘录',
+  noSelection: '请先在网页中选中文字',
+  feedback: '反馈',
+  version: '版本',
+} as const;
+
+export type Dict = { [K in keyof typeof zh]: string };
+
+const en: Dict = {
+  appName: 'Marklet',
+  tagline: 'Highlights stay on the page. Thoughts stay findable.',
+  save: 'Save',
+  cancel: 'Cancel',
+  close: 'Close',
+  notePlaceholder: 'What does it make you think? (optional)',
+  tagsPlaceholder: 'Tags, comma separated',
+  saved: 'Saved',
+  saveFailed: 'Save failed, please retry',
+  openLibrary: 'Open library',
+  quickSearch: 'Search quotes & notes…',
+  recent: 'Recent clips',
+  dailyReview: 'Today\u2019s recall',
+  refresh: 'Shuffle',
+  empty: 'No clips yet. Select a sentence on any webpage to begin.',
+  emptyTrash: 'Trash is empty',
+  noResults: 'No matching cards',
+  library: 'Library',
+  workbench: 'Workbench',
+  wall: 'Card wall',
+  trash: 'Trash',
+  settings: 'Settings',
+  allTags: 'All tags',
+  allSites: 'All sources',
+  restore: 'Restore',
+  deleteForever: 'Delete forever',
+  emptyTrashBtn: 'Empty trash',
+  confirmDelete: 'Delete this card permanently? This cannot be undone.',
+  confirmEmptyTrash: 'Empty the trash? All cards will be permanently deleted.',
+  edit: 'Edit',
+  copy: 'Copy',
+  copied: 'Copied',
+  openSource: 'Jump to source',
+  exportJson: 'Export backup (JSON)',
+  exportMd: 'Export Markdown',
+  importJson: 'Import backup',
+  importDone: 'Import done: {a} added, {b} updated',
+  importInvalid: 'Invalid file. Please choose a Marklet JSON backup.',
+  theme: 'Theme',
+  themeSystem: 'System',
+  themeLight: 'Light',
+  themeDark: 'Dark',
+  language: 'Language',
+  langAuto: 'Auto',
+  floatButton: 'Show floating button on selection',
+  dailyReviewSetting: 'Show daily recall in popup',
+  adaptiveNote: 'Auto-collapse note box after repeated skips',
+  privacyNote: 'All data stays local. No account, no telemetry.',
+  cardsCount: '{n} cards',
+  deletedDaysLeft: 'Auto-purge in {n} days',
+  addNote: 'Add a thought',
+  highlightTip: 'View clip',
+  delete: 'Delete',
+  undo: 'Moved to trash',
+  restrictedPage: 'Clipping is not available on this page',
+  noSelection: 'Select some text on the page first',
+  feedback: 'Feedback',
+  version: 'Version',
+};
+
+export function dict(lang: Lang): Dict {
+  return lang === 'zh' ? (zh as unknown as Dict) : en;
+}
+
+export function fmt(template: string, vars: Record<string, string | number>): string {
+  return template.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''));
+}
