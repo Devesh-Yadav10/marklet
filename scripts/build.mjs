@@ -2,7 +2,7 @@ import { build } from 'esbuild';
 import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const root = resolve(import.meta.dirname);
+const root = resolve(import.meta.dirname, '..');
 const out = resolve(root, 'dist');
 
 // Overwrite-in-place build; no deletion step (stale files are replaced by name).

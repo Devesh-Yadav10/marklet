@@ -1,1 +1,1 @@
-{"extDescription": {"message": "摘录、批注、回顾。保存网页上打动你的句子，高亮留在页面上，随时搜得到。本地优先，无需注册。"}, "cmdSave": {"message": "用 Marklet 保存选中内容"}, "cmdLibrary": {"message": "打开 Marklet 卡片库"}}
+{"extDescription": {"message": "摘录、批注、回顾。保存网页上打动你的句子，高亮留在页面上，随时搜得到。本地优先，无需注册。"}, "cmdSave": {"message": "用 Marklet 保存选中内容"}, "cmdLibrary": {"message": "打开 Marklet 卡片库"}, "menuSave": {"message": "保存选中内容"}, "menuImage": {"message": "保存图片"}, "menuPage": {"message": "整页剪藏"}}

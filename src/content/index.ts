@@ -1,8 +1,9 @@
-import type { Clip, Msg, Settings } from '../lib/types';
+import type { Clip, Msg, Settings, SaveClipData } from '../lib/types';
 import { buildTextMap, captureAnchor, resolveAnchor, type TextNodeMap } from '../lib/anchor';
 import { normalizeUrl, siteNameOf, textFragmentUrl } from '../lib/url';
 import { getSettings, onSettingsChanged, recordNoteSkip, resetNoteSkips, shouldCollapseNote } from '../lib/settings';
 import { dict, resolveLang, type Dict } from '../lib/i18n';
+import { extractArticle } from '../lib/clipper';
 
 /**
  * Marklet content script.
@@ -222,10 +223,11 @@ async function openPanel(quote: string, range: Range | null): Promise<void> {
     closePanel();
   });
 
-  panel.addEventListener('keydown', (e) => {
+  // Overwrite (not add) so repeated openings never stack handlers on the shared panel.
+  panel.onkeydown = (e) => {
     if (e.key === 'Escape') closePanel();
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save.click();
-  });
+  };
 
   // position near range
   const rect = range?.getBoundingClientRect();
@@ -257,32 +259,127 @@ async function saveSelection(quote: string, range: Range | null, note: string, t
   if (mapDirty || !textMap) { textMap = buildTextMap(document.body); mapDirty = false; }
   const anchor = range ? captureAnchor(range, textMap) : undefined;
 
-  const msg: Msg = {
-    type: 'save-clip',
-    data: {
-      quote,
-      note,
-      tags,
-      source: {
-        url: location.href,
-        title: document.title,
-        siteName: siteNameOf(location.href),
-        anchor,
-      },
+  await persistClip({
+    quote,
+    note,
+    tags,
+    source: {
+      url: location.href,
+      title: document.title,
+      siteName: siteNameOf(location.href),
+      anchor,
     },
-  };
+  });
+}
+
+async function persistClip(data: SaveClipData): Promise<void> {
   try {
-    const res = await chrome.runtime.sendMessage(msg);
+    const res = await chrome.runtime.sendMessage({ type: 'save-clip', data } satisfies Msg);
     if (res?.ok) {
       toast(t.saved);
       clips.push(res.clip);
-      renderHighlights();
+      if (data.kind === undefined || data.kind === 'text') renderHighlights();
     } else {
       toast(t.saveFailed);
     }
   } catch {
     toast(t.saveFailed);
   }
+}
+
+/** Generic note/tags panel for image & page clips (no text anchor). */
+function openSavePanel(previewText: string, build: (note: string, tags: string[]) => SaveClipData): void {
+  ensureHost();
+  const panel = $<HTMLElement>('.mk-panel');
+  panel.classList.toggle('dark', isDark());
+  panel.innerHTML = '';
+
+  const quoteEl = document.createElement('div');
+  quoteEl.className = 'mk-quote';
+  quoteEl.textContent = previewText.length > 200 ? previewText.slice(0, 200) + '…' : previewText;
+  panel.appendChild(quoteEl);
+
+  const note = document.createElement('textarea');
+  note.className = 'mk-note';
+  note.placeholder = t.notePlaceholder;
+  panel.appendChild(note);
+
+  const tags = document.createElement('input');
+  tags.className = 'mk-tags';
+  tags.placeholder = t.tagsPlaceholder;
+  panel.appendChild(tags);
+
+  const row = document.createElement('div');
+  row.className = 'mk-row';
+  const cancel = document.createElement('button');
+  cancel.className = 'mk-skip';
+  cancel.textContent = t.cancel;
+  const save = document.createElement('button');
+  save.className = 'mk-save';
+  save.textContent = t.save;
+  row.appendChild(cancel);
+  row.appendChild(save);
+  panel.appendChild(row);
+
+  cancel.addEventListener('click', closePanel);
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    await persistClip(build(note.value.trim(), parseTags(tags.value)));
+    closePanel();
+  });
+  panel.onkeydown = (e) => {
+    if (e.key === 'Escape') closePanel();
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save.click();
+  };
+
+  panel.style.display = 'block';
+  const pw = 320, ph = panel.offsetHeight || 180;
+  panel.style.left = `${Math.max(8, window.innerWidth / 2 - pw / 2)}px`;
+  panel.style.top = `${Math.max(8, window.innerHeight / 2 - ph / 2)}px`;
+  note.focus();
+}
+
+function saveImage(srcUrl: string): void {
+  // The context menu reports the raw src; match on resolved URL too (relative paths, srcset).
+  const img = Array.from(document.images).find(
+    (el) => el.currentSrc === srcUrl || el.src === srcUrl,
+  );
+  const alt = img?.alt?.trim();
+  const fallback = srcUrl.split('/').pop()?.split('?')[0] || 'Image';
+  openSavePanel(alt || fallback, (note, tags) => ({
+    kind: 'image',
+    quote: alt || fallback,
+    note,
+    tags,
+    imageUrl: srcUrl,
+    source: { url: location.href, title: document.title, siteName: siteNameOf(location.href) },
+  }));
+}
+
+function clipPage(): void {
+  if (clips.some((c) => c.kind === 'page')) { toast(t.pageAlreadyClipped); return; }
+  const article = extractArticle();
+  if (!article) { toast(t.clipPageFailed); return; }
+  // The extractor usually starts with the <h1>, which is already the card title.
+  const rawBody = article.text.replace(/^\s+/, '');
+  const body = rawBody.startsWith(article.title)
+    ? rawBody.slice(article.title.length).replace(/^\s+/, '')
+    : rawBody;
+  const preview = `${article.title}\n\n${body.slice(0, 160)}`;
+  openSavePanel(preview, (note, tags) => ({
+    kind: 'page',
+    quote: article.title,
+    note,
+    tags,
+    pageContent: body,
+    source: {
+      url: location.href,
+      title: article.title,
+      siteName: siteNameOf(location.href),
+      author: article.author,
+      publishedAt: article.publishedAt,
+    },
+  }));
 }
 
 // ---------- persistent highlights ----------
@@ -451,6 +548,12 @@ async function init(): Promise<void> {
         toast(t.noSelection);
         sendResponse({ ok: false });
       }
+    } else if (msg.type === 'save-image') {
+      saveImage(msg.srcUrl);
+      sendResponse({ ok: true });
+    } else if (msg.type === 'clip-page') {
+      clipPage();
+      sendResponse({ ok: true });
     }
     return false;
   });

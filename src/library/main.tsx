@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { Clip } from '../lib/types';
+import type { Clip, Collection, SyncSettings, SyncStatus } from '../lib/types';
 import {
   listActive, listTrash, softDelete, restoreClip, updateClip, db,
   exportBundle, importBundle, purgeOldTrash, TRASH_RETENTION_DAYS,
+  listCollections, createCollection, renameCollection, deleteCollection,
 } from '../lib/db';
 import { SearchIndex } from '../lib/search';
 import { setSettings } from '../lib/settings';
 import {
   clipsToMarkdown, downloadText, bundleFilename, markdownFilename, parseBundle,
 } from '../lib/export';
+import { clipsToCitations } from '../lib/cite';
+import { originPattern } from '../lib/sync';
 import { useSettings, ClipMeta, markHits, dateLabel, useToast, fmt } from '../ui/common';
 import type { Dict } from '../lib/i18n';
 
@@ -17,13 +20,21 @@ type View = 'workbench' | 'wall' | 'trash' | 'settings';
 
 // ---------- card ----------
 
-function ClipCard({ clip, t, query, trash, onChanged, showToast }: {
+function ClipCard({ clip, t, query, trash, collections, onChanged, showToast }: {
   clip: Clip; t: Dict; query: string; trash?: boolean;
+  collections: Collection[];
   onChanged: () => void; showToast: (m: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [note, setNote] = useState(clip.note);
   const [tags, setTags] = useState(clip.tags.join(', '));
+
+  // If the query only matches the page body, open the body so the hit is visible.
+  useEffect(() => {
+    const q = query.trim().toLowerCase();
+    if (q && clip.pageContent?.toLowerCase().includes(q)) setExpanded(true);
+  }, [query, clip.pageContent]);
 
   const saveEdit = async () => {
     const tagList = [...new Set(tags.split(/[,，;；\s]+/).map((s) => s.trim()).filter(Boolean))].slice(0, 8);
@@ -38,9 +49,31 @@ function ClipCard({ clip, t, query, trash, onChanged, showToast }: {
     showToast(t.copied);
   };
 
+  const collectionName = clip.collectionId
+    ? collections.find((c) => c.id === clip.collectionId)?.name
+    : undefined;
+
   return (
     <div className="card">
-      <div className="clip-quote">{markHits(clip.quote, query)}</div>
+      {clip.kind === 'image' && clip.imageUrl && (
+        <a href={clip.imageUrl} target="_blank" rel="noopener noreferrer" title={t.openImage}>
+          <img className="clip-image" src={clip.imageUrl} alt={clip.quote} loading="lazy"
+            onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+        </a>
+      )}
+      <div className="clip-quote">
+        {clip.kind === 'page' && <span className="kind-badge">{t.pageCard}</span>}
+        {clip.kind === 'image' && <span className="kind-badge">{t.imageCard}</span>}
+        {markHits(clip.quote, query)}
+      </div>
+      {clip.kind === 'page' && clip.pageContent && (
+        <div className="page-content-wrap">
+          <button className="btn btn-sm" onClick={() => setExpanded(!expanded)}>
+            {expanded ? t.hideContent : t.showContent}
+          </button>
+          {expanded && <div className="page-content">{markHits(clip.pageContent, query)}</div>}
+        </div>
+      )}
       {editing ? (
         <div className="edit-area">
           <textarea className="input" value={note} placeholder={t.notePlaceholder}
@@ -56,6 +89,9 @@ function ClipCard({ clip, t, query, trash, onChanged, showToast }: {
         <>
           {clip.note && <div className="clip-note">{markHits(clip.note, query)}</div>}
           <ClipMeta clip={clip} t={t} />
+          {collectionName && (
+            <div className="clip-meta"><span className="tag-chip active">{collectionName}</span></div>
+          )}
           {trash && clip.deletedAt && (
             <div className="clip-meta">
               <span>{fmt(t.deletedDaysLeft, { n: Math.max(0, TRASH_RETENTION_DAYS - Math.floor((Date.now() - clip.deletedAt) / 86400000)) })}</span>
@@ -76,6 +112,25 @@ function ClipCard({ clip, t, query, trash, onChanged, showToast }: {
             <>
               <button className="btn btn-sm" onClick={() => { setNote(clip.note); setTags(clip.tags.join(', ')); setEditing(true); }}>{t.edit}</button>
               <button className="btn btn-sm" onClick={copy}>{t.copy}</button>
+              <select className="btn btn-sm" value={clip.collectionId ?? ''}
+                title={t.moveTo}
+                onChange={async (e) => {
+                  const v = e.target.value;
+                  if (v === '__new__') {
+                    const name = prompt(t.collectionName)?.trim();
+                    if (!name) return;
+                    const created = await createCollection(name);
+                    await updateClip(clip.id, { collectionId: created.id });
+                  } else {
+                    await updateClip(clip.id, { collectionId: v === '__none__' || v === '' ? undefined : v });
+                  }
+                  onChanged();
+                }}>
+                <option value="" disabled>{t.moveTo}…</option>
+                {clip.collectionId && <option value="__none__">{t.noCollection}</option>}
+                {collections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                <option value="__new__">＋ {t.newCollection}</option>
+              </select>
               <button className="btn btn-sm btn-danger" onClick={async () => { await softDelete(clip.id); showToast(t.undo); onChanged(); }}>{t.delete}</button>
             </>
           )}
@@ -87,10 +142,93 @@ function ClipCard({ clip, t, query, trash, onChanged, showToast }: {
 
 // ---------- settings view ----------
 
-function SettingsView({ t }: { t: Dict }) {
+function SettingsView({ t, collections, onChanged }: { t: Dict; collections: Collection[]; onChanged: () => void }) {
   const [settings] = useSettings();
   const [toast, showToast] = useToast();
+  const [newName, setNewName] = useState('');
+  const [sync, setSync] = useState<SyncSettings>(settings.sync);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>({});
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => { setSync(settings.sync); }, [settings.sync]);
+
+  const refreshStatus = useCallback(async () => {
+    const r = await chrome.runtime.sendMessage({ type: 'get-sync-status' });
+    if (r?.ok) setSyncStatus(r.status as SyncStatus);
+  }, []);
+
+  useEffect(() => {
+    void refreshStatus();
+    const timer = setInterval(() => { void refreshStatus(); }, 3000);
+    return () => clearInterval(timer);
+  }, [refreshStatus]);
+
+  const saveSync = async (patch: Partial<SyncSettings>) => {
+    const next = { ...sync, ...patch };
+    setSync(next);
+    await setSettings({ sync: patch });
+  };
+
+  const ensurePermission = async (url: string): Promise<boolean> => {
+    const pattern = originPattern(url);
+    try {
+      // Already granted (common case after the first time): no prompt needed.
+      if (await chrome.permissions.contains({ origins: [pattern] })) return true;
+      const ask = chrome.permissions.request({ origins: [pattern] });
+      const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 60_000));
+      return await Promise.race([ask, timeout]);
+    } catch {
+      return false;
+    }
+  };
+
+  const errText = (code?: string) =>
+    code === 'auth' ? t.syncErrAuth
+      : code === 'permission' ? t.syncErrPermission
+        : code === 'network' ? t.syncErrNetwork
+          : code === 'format' ? t.syncErrFormat
+            : code === 'http' ? t.syncErrHttp
+              : code === 'config' ? t.syncErrConfig
+                : code === 'busy' ? t.syncErrBusy
+                  : (code ?? '');
+
+  const doSyncNow = async () => {
+    if (!sync.url.trim() || !sync.username.trim() || !sync.password) {
+      showToast(t.syncNeedConfig);
+      return;
+    }
+    if (!(await ensurePermission(sync.url))) { showToast(t.syncPermissionDenied); return; }
+    const r = await chrome.runtime.sendMessage({ type: 'sync-now' });
+    if (r?.ok) {
+      showToast(fmt(t.syncDone, { a: r.result.added, b: r.result.updated, c: r.result.total }));
+      onChanged();
+    } else {
+      showToast(fmt(t.syncFailed, { e: errText(r?.error?.code) }));
+    }
+    await refreshStatus();
+  };
+
+  const toggleSync = async (on: boolean) => {
+    if (on) {
+      if (!sync.url.trim() || !sync.username.trim() || !sync.password) {
+        showToast(t.syncNeedConfig);
+        return;
+      }
+      if (!(await ensurePermission(sync.url))) { showToast(t.syncPermissionDenied); return; }
+    }
+    await saveSync({ enabled: on });
+    if (on) await doSyncNow();
+  };
+
+  const syncLine = syncStatus.running
+    ? t.syncRunning
+    : syncStatus.lastError
+      ? fmt(t.syncFailed, { e: errText(syncStatus.lastError) })
+      : syncStatus.lastSyncAt
+        ? `${fmt(t.syncLastAt, { d: new Date(syncStatus.lastSyncAt).toLocaleString() })} · ${fmt(t.syncStats, {
+          a: syncStatus.added ?? 0, b: syncStatus.updated ?? 0, c: syncStatus.total ?? 0,
+        })}`
+        : t.syncNever;
 
   const doExportJson = async () => {
     const bundle = await exportBundle();
@@ -100,11 +238,16 @@ function SettingsView({ t }: { t: Dict }) {
     const clips = await listActive();
     downloadText(markdownFilename(), clipsToMarkdown(clips), 'text/markdown');
   };
+  const doExportCite = async (style: 'gbt7714' | 'apa') => {
+    const clips = await listActive();
+    downloadText(`marklet-citations-${style}.txt`, clipsToCitations(clips, style), 'text/plain');
+  };
   const doImport = async (file: File) => {
     const bundle = parseBundle(await file.text());
     if (!bundle) { showToast(t.importInvalid); return; }
     const r = await importBundle(bundle);
     showToast(fmt(t.importDone, { a: r.added, b: r.updated }));
+    onChanged();
   };
 
   const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
@@ -144,9 +287,89 @@ function SettingsView({ t }: { t: Dict }) {
           <Toggle value={settings.adaptiveNote} onChange={(v) => void setSettings({ adaptiveNote: v })} />
         </Row>
       </div>
+
+      <div className="card">
+        <div className="popup-section-title" style={{ margin: '0 0 8px' }}><span>{t.collections}</span></div>
+        {collections.map((c) => (
+          <div className="settings-row" key={c.id}>
+            <label>{c.name}</label>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button className="btn btn-sm" onClick={async () => {
+                const name = prompt(t.collectionName, c.name);
+                if (name?.trim()) { await renameCollection(c.id, name); onChanged(); }
+              }}>{t.rename}</button>
+              <button className="btn btn-sm btn-danger" onClick={async () => {
+                if (confirm(t.confirmDeleteCollection)) { await deleteCollection(c.id); onChanged(); }
+              }}>{t.delete}</button>
+            </div>
+          </div>
+        ))}
+        <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+          <input className="input" placeholder={t.collectionName} value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={async (e) => {
+              if (e.key === 'Enter' && newName.trim()) {
+                await createCollection(newName); setNewName(''); onChanged();
+              }
+            }} />
+          <button className="btn btn-primary" style={{ flex: '0 0 auto', whiteSpace: 'nowrap' }} onClick={async () => {
+            if (newName.trim()) { await createCollection(newName); setNewName(''); onChanged(); }
+          }}>{t.newCollection}</button>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="popup-section-title" style={{ margin: '0 0 8px' }}><span>{t.syncSection}</span></div>
+        <Row label={t.syncEnable}>
+          <Toggle value={sync.enabled} onChange={(v) => void toggleSync(v)} />
+        </Row>
+        <div className="settings-row settings-row-wide">
+          <label>{t.syncServer}</label>
+          <input className="input" placeholder="https://dav.jianguoyun.com/dav/" value={sync.url}
+            onChange={(e) => setSync({ ...sync, url: e.target.value })}
+            onBlur={(e) => void saveSync({ url: e.target.value.trim() })} />
+        </div>
+        <div className="settings-row settings-row-wide">
+          <label>{t.syncAccount}</label>
+          <input className="input" autoComplete="username" value={sync.username}
+            onChange={(e) => setSync({ ...sync, username: e.target.value })}
+            onBlur={(e) => void saveSync({ username: e.target.value.trim() })} />
+        </div>
+        <div className="settings-row settings-row-wide">
+          <label>{t.syncPassword}</label>
+          <input className="input" type="password" autoComplete="current-password" value={sync.password}
+            onChange={(e) => setSync({ ...sync, password: e.target.value })}
+            onBlur={(e) => void saveSync({ password: e.target.value })} />
+        </div>
+        <Row label={t.syncFolder}>
+          <input className="input" style={{ width: 140 }} value={sync.folder}
+            onChange={(e) => setSync({ ...sync, folder: e.target.value })}
+            onBlur={(e) => void saveSync({ folder: e.target.value.trim() || 'marklet' })} />
+        </Row>
+        <Row label={t.syncInterval}>
+          <select className="input" style={{ width: 140 }} value={sync.intervalMinutes}
+            onChange={(e) => void saveSync({ intervalMinutes: Number(e.target.value) })}>
+            <option value={5}>5</option>
+            <option value={15}>15</option>
+            <option value={30}>30</option>
+            <option value={60}>60</option>
+          </select>
+        </Row>
+        <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
+          <button className="btn btn-primary" onClick={() => void doSyncNow()} disabled={syncStatus.running}>
+            {syncStatus.running ? t.syncRunning : t.syncNow}
+          </button>
+          <span className="settings-note" style={{ margin: 0 }}>{syncLine}</span>
+        </div>
+        <p className="settings-note">{t.syncJianguoHint}</p>
+        <p className="settings-note">{t.syncCredentialNote}</p>
+      </div>
+
       <div className="card" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <button className="btn" onClick={doExportJson}>{t.exportJson}</button>
         <button className="btn" onClick={doExportMd}>{t.exportMd}</button>
+        <button className="btn" onClick={() => doExportCite('gbt7714')}>{t.exportCiteGbt}</button>
+        <button className="btn" onClick={() => doExportCite('apa')}>{t.exportCiteApa}</button>
         <button className="btn" onClick={() => fileRef.current?.click()}>{t.importJson}</button>
         <input ref={fileRef} type="file" accept=".json,application/json" style={{ display: 'none' }}
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void doImport(f); e.target.value = ''; }} />
@@ -163,14 +386,17 @@ function Library() {
   const [view, setView] = useState<View>('workbench');
   const [clips, setClips] = useState<Clip[]>([]);
   const [trashClips, setTrashClips] = useState<Clip[]>([]);
-  const [query, setQuery] = useState('');
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [query, setQuery] = useState(() => new URLSearchParams(location.search).get('q') ?? '');
   const [tagFilter, setTagFilter] = useState('');
   const [siteFilter, setSiteFilter] = useState('');
+  const [colFilter, setColFilter] = useState('');
   const [toast, showToast] = useToast();
 
   const reload = useCallback(() => {
     void listActive().then(setClips);
     void listTrash().then(setTrashClips);
+    void listCollections().then(setCollections);
   }, []);
 
   useEffect(() => {
@@ -205,8 +431,10 @@ function Library() {
     let base = query.trim() ? index.search(query, 500).map((h) => h.clip) : clips;
     if (tagFilter) base = base.filter((c) => c.tags.includes(tagFilter));
     if (siteFilter) base = base.filter((c) => (c.source.siteName || c.source.url) === siteFilter);
+    if (colFilter === '__none__') base = base.filter((c) => !c.collectionId);
+    else if (colFilter) base = base.filter((c) => c.collectionId === colFilter);
     return base;
-  }, [clips, query, index, tagFilter, siteFilter]);
+  }, [clips, query, index, tagFilter, siteFilter, colFilter]);
 
   const emptyTrash = async () => {
     if (!confirm(t.confirmEmptyTrash)) return;
@@ -226,7 +454,7 @@ function Library() {
     return [...map.entries()];
   }, [shown, query, view]);
 
-  const cardProps = { t, query, onChanged: reload, showToast };
+  const cardProps = { t, query, collections, onChanged: reload, showToast };
 
   return (
     <div className="lib">
@@ -247,6 +475,11 @@ function Library() {
         {(view === 'workbench' || view === 'wall') && (
           <>
             <div className="lib-filters">
+              <select className="input" style={{ width: 'auto' }} value={colFilter} onChange={(e) => setColFilter(e.target.value)}>
+                <option value="">{t.allCollections}</option>
+                <option value="__none__">{t.noCollection}</option>
+                {collections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
               <select className="input" style={{ width: 'auto' }} value={tagFilter} onChange={(e) => setTagFilter(e.target.value)}>
                 <option value="">{t.allTags}</option>
                 {allTags.map(([tag, n]) => <option key={tag} value={tag}>{tag} ({n})</option>)}
@@ -257,7 +490,7 @@ function Library() {
               </select>
               <span className="lib-count">{fmt(t.cardsCount, { n: shown.length })}</span>
             </div>
-            {shown.length === 0 && <div className="empty-state">{query || tagFilter || siteFilter ? t.noResults : t.empty}</div>}
+            {shown.length === 0 && <div className="empty-state">{query || tagFilter || siteFilter || colFilter ? t.noResults : t.empty}</div>}
             {view === 'wall' ? (
               <div className="wall">
                 {shown.map((c) => <ClipCard key={c.id} clip={c} {...cardProps} />)}
@@ -288,7 +521,7 @@ function Library() {
             {trashClips.map((c) => <ClipCard key={c.id} clip={c} {...cardProps} trash />)}
           </div>
         )}
-        {view === 'settings' && <SettingsView t={t} />}
+        {view === 'settings' && <SettingsView t={t} collections={collections} onChanged={reload} />}
       </div>
     </div>
   );

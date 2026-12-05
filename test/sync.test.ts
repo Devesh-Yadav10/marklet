@@ -1,0 +1,107 @@
+import { describe, it, expect } from 'vitest';
+import { mergeBundles, fileUrl, folderUrl, normalizeBase, folderSegments, originPattern } from '../src/lib/sync';
+import type { Clip, Collection, ExportBundle, SyncSettings } from '../src/lib/types';
+
+function clip(id: string, updatedAt: number, over: Partial<Clip> = {}): Clip {
+  return {
+    id, kind: 'text', quote: `q-${id}`, note: '', tags: [],
+    source: { url: 'https://example.com/a', title: 'A' },
+    createdAt: 1000, updatedAt, ...over,
+  };
+}
+
+function bundle(clips: Clip[], collections: Collection[] = []): ExportBundle {
+  return { app: 'marklet', version: 2, exportedAt: 1, clips, collections };
+}
+
+const cfg: SyncSettings = {
+  enabled: true,
+  url: 'https://dav.example.com/dav/',
+  username: 'u', password: 'p', folder: 'marklet/notes', intervalMinutes: 15,
+};
+
+describe('mergeBundles', () => {
+  it('keeps the newer copy of the same card', () => {
+    const local = bundle([clip('a', 10, { note: 'old' })]);
+    const remote = bundle([clip('a', 20, { note: 'new' })]);
+    const m = mergeBundles(local, remote);
+    expect(m.clips).toHaveLength(1);
+    expect(m.clips[0].note).toBe('new');
+  });
+
+  it('ignores an older remote copy', () => {
+    const m = mergeBundles(bundle([clip('a', 30, { note: 'mine' })]), bundle([clip('a', 20, { note: 'theirs' })]));
+    expect(m.clips[0].note).toBe('mine');
+  });
+
+  it('keeps local on equal timestamps (stable, no flapping)', () => {
+    const m = mergeBundles(bundle([clip('a', 10, { note: 'local' })]), bundle([clip('a', 10, { note: 'remote' })]));
+    expect(m.clips[0].note).toBe('local');
+  });
+
+  it('propagates a remote tombstone', () => {
+    const m = mergeBundles(bundle([clip('a', 10)]), bundle([clip('a', 20, { deletedAt: 20 })]));
+    expect(m.clips[0].deletedAt).toBe(20);
+  });
+
+  it('a local restore wins over an older tombstone', () => {
+    const restored = clip('a', 30, {});
+    const tomb = clip('a', 20, { deletedAt: 20 });
+    const m = mergeBundles(bundle([restored]), bundle([tomb]));
+    expect(m.clips[0].deletedAt).toBeUndefined();
+  });
+
+  it('unions cards from both sides', () => {
+    const m = mergeBundles(bundle([clip('a', 10)]), bundle([clip('b', 10)]));
+    expect(m.clips.map((c) => c.id).sort()).toEqual(['a', 'b']);
+  });
+
+  it('merges collections by rename time, tombstones included', () => {
+    const local: Collection[] = [
+      { id: 'c1', name: '阅读', createdAt: 1, updatedAt: 5 },
+      { id: 'c2', name: '待删', createdAt: 1, updatedAt: 5 },
+    ];
+    const remote: Collection[] = [
+      { id: 'c1', name: '精读', createdAt: 1, updatedAt: 8 },
+      { id: 'c2', name: '待删', createdAt: 1, updatedAt: 9, deletedAt: 9 },
+      { id: 'c3', name: '其他', createdAt: 2, updatedAt: 2 },
+    ];
+    const m = mergeBundles(bundle([], local), bundle([], remote));
+    const byId = new Map(m.collections!.map((c) => [c.id, c]));
+    expect(byId.get('c1')!.name).toBe('精读');
+    expect(byId.get('c2')!.deletedAt).toBe(9);
+    expect(byId.get('c3')!.name).toBe('其他');
+  });
+
+  it('works when the remote file does not exist yet', () => {
+    const m = mergeBundles(bundle([clip('a', 10)], [{ id: 'c', name: 'n', createdAt: 1 }]), null);
+    expect(m.version).toBe(2);
+    expect(m.clips).toHaveLength(1);
+    expect(m.collections).toHaveLength(1);
+  });
+});
+
+describe('WebDAV addresses', () => {
+  it('adds https:// when the scheme is missing', () => {
+    expect(normalizeBase('dav.jianguoyun.com/dav/')).toBe('https://dav.jianguoyun.com/dav');
+  });
+  it('keeps an explicit http scheme (self-hosted NAS)', () => {
+    expect(normalizeBase('http://192.168.1.9:5005/')).toBe('http://192.168.1.9:5005');
+  });
+  it('builds an encoded file URL under the folder', () => {
+    expect(fileUrl(cfg)).toBe('https://dav.example.com/dav/marklet/notes/marklet-backup.json');
+    expect(fileUrl({ ...cfg, folder: '我的 笔记' }))
+      .toBe('https://dav.example.com/dav/%E6%88%91%E7%9A%84%20%E7%AC%94%E8%AE%B0/marklet-backup.json');
+  });
+  it('builds each folder level for MKCOL', () => {
+    expect(folderUrl(cfg, 1)).toBe('https://dav.example.com/dav/marklet');
+    expect(folderUrl(cfg, 2)).toBe('https://dav.example.com/dav/marklet/notes');
+  });
+  it('rejects path traversal', () => {
+    expect(() => folderSegments('../etc')).toThrow();
+  });
+  it('derives the permission origin pattern', () => {
+    expect(originPattern('dav.example.com/dav/')).toBe('https://dav.example.com/*');
+    expect(originPattern('http://192.168.1.9:5005/dav')).toBe('http://192.168.1.9:5005/*');
+  });
+});

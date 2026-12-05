@@ -45,13 +45,17 @@ export function dateLabel(ts: number): string {
 }
 
 export function ClipMeta({ clip, t }: { clip: Clip; t: Dict }) {
+  // Page clips jump to the article itself; image clips open the picture;
+  // only text clips can use a Text Fragment to re-find the exact sentence.
+  const href =
+    clip.kind === 'image' && clip.imageUrl
+      ? clip.imageUrl
+      : clip.kind === 'page'
+        ? clip.source.url
+        : textFragmentUrl(clip.source.url, clip.quote, clip.source.anchor?.prefix);
   return (
     <div className="clip-meta">
-      <a
-        href={textFragmentUrl(clip.source.url, clip.quote, clip.source.anchor?.prefix)}
-        target="_blank" rel="noopener noreferrer"
-        title={clip.source.title}
-      >
+      <a href={href} target="_blank" rel="noopener noreferrer" title={clip.source.title}>
         {clip.source.siteName || clip.source.title || clip.source.url}
       </a>
       <span>{dateLabel(clip.createdAt)}</span>

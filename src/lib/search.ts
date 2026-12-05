@@ -31,6 +31,8 @@ interface DocEntry {
   noteTokens: Set<string>;
   tagTokens: Set<string>;
   titleTokens: Set<string>;
+  /** whole-page clips carry their article text here; it must stay searchable */
+  bodyTokens: Set<string>;
 }
 
 export class SearchIndex {
@@ -50,10 +52,12 @@ export class SearchIndex {
       noteTokens: new Set(tokenize(clip.note ?? '')),
       tagTokens: new Set(clip.tags.flatMap((t) => tokenize(t))),
       titleTokens: new Set(tokenize(clip.source.title ?? '')),
+      bodyTokens: new Set(tokenize(clip.pageContent ?? '')),
     };
     this.docs.set(clip.id, entry);
     const all = new Set([
-      ...entry.quoteTokens, ...entry.noteTokens, ...entry.tagTokens, ...entry.titleTokens,
+      ...entry.quoteTokens, ...entry.noteTokens, ...entry.tagTokens,
+      ...entry.titleTokens, ...entry.bodyTokens,
     ]);
     for (const t of all) this.df.set(t, (this.df.get(t) ?? 0) + 1);
   }
@@ -74,6 +78,7 @@ export class SearchIndex {
         if (doc.quoteTokens.has(t)) s += 3 * idf;
         if (doc.noteTokens.has(t)) s += 2.5 * idf;
         if (doc.tagTokens.has(t)) s += 2 * idf;
+        if (doc.bodyTokens.has(t)) s += 1.5 * idf;
         if (doc.titleTokens.has(t)) s += 1 * idf;
         if (s > 0) matched++;
         score += s;
@@ -84,6 +89,7 @@ export class SearchIndex {
       // exact substring bonus
       if (doc.clip.quote.toLowerCase().includes(rawLower)) score += 6;
       if ((doc.clip.note ?? '').toLowerCase().includes(rawLower)) score += 4;
+      if ((doc.clip.pageContent ?? '').toLowerCase().includes(rawLower)) score += 2;
       // gentle recency boost
       score += Math.min(1, doc.clip.createdAt / Date.now());
       hits.push({ clip: doc.clip, score });

@@ -36,23 +36,50 @@ export function buildTextMap(root: Node): TextNodeMap {
   return { text, nodes };
 }
 
-/** Serialize a live selection into a robust text anchor. */
+/**
+ * Serialize a live selection into a robust text anchor.
+ * Selections may span multiple text nodes (paragraphs, inline tags); range.toString()
+ * can differ from the concatenated text map, so we anchor on the first visible chunk
+ * and verify it exists in the map. Highlight recovery then covers the leading part
+ * even when the tail spans complex DOM.
+ */
 export function captureAnchor(range: Range, map: TextNodeMap): TextAnchor | undefined {
-  const exact = range.toString();
-  if (!exact.trim()) return undefined;
-  // find start offset: locate startContainer text node in map
+  const full = range.toString();
+  if (!full.trim()) return undefined;
   const startNode = range.startContainer;
+  if (startNode.nodeType !== Node.TEXT_NODE) return undefined;
   const entry = map.nodes.find((e) => e.node === startNode);
   if (!entry) return undefined;
   const textOffset = entry.start + range.startOffset;
-  // verify alignment
-  if (map.text.slice(textOffset, textOffset + exact.length) !== exact) return undefined;
-  return {
-    exact,
-    prefix: map.text.slice(Math.max(0, textOffset - CONTEXT_LEN), textOffset),
-    suffix: map.text.slice(textOffset + exact.length, textOffset + exact.length + CONTEXT_LEN),
-    textOffset,
-  };
+
+  // candidate 1: the full selection text, if it matches the map verbatim
+  // candidate 2: the remainder of the start text node (single-node chunk)
+  const nodeRemainder = (startNode.nodeValue ?? '').slice(range.startOffset);
+  const candidates = [full, nodeRemainder].filter((s) => s.trim().length > 0);
+  for (const exact of candidates) {
+    if (map.text.slice(textOffset, textOffset + exact.length) === exact) {
+      return {
+        exact,
+        prefix: map.text.slice(Math.max(0, textOffset - CONTEXT_LEN), textOffset),
+        suffix: map.text.slice(textOffset + exact.length, textOffset + exact.length + CONTEXT_LEN),
+        textOffset,
+      };
+    }
+  }
+  // last resort: search the leading 60 chars anywhere near the offset
+  const head = nodeRemainder.trim().slice(0, 60);
+  if (head.length >= 8) {
+    const idx = map.text.indexOf(head, Math.max(0, textOffset - 200));
+    if (idx !== -1) {
+      return {
+        exact: head,
+        prefix: map.text.slice(Math.max(0, idx - CONTEXT_LEN), idx),
+        suffix: map.text.slice(idx + head.length, idx + head.length + CONTEXT_LEN),
+        textOffset: idx,
+      };
+    }
+  }
+  return undefined;
 }
 
 export interface ResolvedAnchor {

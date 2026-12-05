@@ -1,1 +1,41 @@
-{"name": "marklet", "version": "0.1.0", "description": "Marklet - highlight, note & recall. A local-first web clipping extension for Chrome and Edge.", "license": "MIT", "private": false, "type": "module", "scripts": {"build": "node build.mjs", "icons": "node scripts/gen-icons.mjs", "typecheck": "tsc --noEmit", "test": "vitest run"}, "dependencies": {"dexie": "^4.0.8", "react": "^18.3.1", "react-dom": "^18.3.1"}, "devDependencies": {"@types/chrome": "^0.0.280", "@types/react": "^18.3.12", "@types/react-dom": "^18.3.1", "esbuild": "^0.24.0", "typescript": "^5.6.3", "vitest": "^2.1.4"}}
+{
+  "name": "marklet",
+  "version": "0.3.0",
+  "private": false,
+  "description": "Marklet - highlight, note & recall. A local-first web clipping extension for Chrome and Edge.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "chrome-extension",
+    "edge-extension",
+    "manifest-v3",
+    "web-clipper",
+    "highlight",
+    "read-it-later",
+    "local-first",
+    "webdav"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "icons": "node scripts/gen-icons.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "verify": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "dexie": "^4.0.8",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.280",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.4"
+  }
+}

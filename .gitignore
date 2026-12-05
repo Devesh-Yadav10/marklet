@@ -1,5 +1,21 @@
+# dependencies
 node_modules/
+
+# build output (load `dist/` unpacked into the browser)
 dist/
+
+# local artifacts
+releases/
 .npm-cache/
+coverage/
 *.log
+
+# os / editor
 .DS_Store
+.vscode/
+.idea/
+
+# packaged extension
+*.zip
+*.crx
+*.pem

@@ -3,6 +3,7 @@ import { tokenize, SearchIndex } from '../src/lib/search';
 import { normalizeUrl, textFragmentUrl, siteNameOf } from '../src/lib/url';
 import { clipsToMarkdown, parseBundle } from '../src/lib/export';
 import { dailyPick } from '../src/lib/db';
+import { citeClip, clipsToCitations } from '../src/lib/cite';
 import type { Clip } from '../src/lib/types';
 
 function clip(id: string, quote: string, note = '', tags: string[] = []): Clip {
@@ -133,5 +134,84 @@ describe('dailyPick', () => {
   });
   it('small pool returns all', () => {
     expect(dailyPick(clips.slice(0, 2), 3, 1)).toHaveLength(2);
+  });
+});
+
+// ---------- P1: whole-page clips, citations ----------
+
+function pageClip(over: Partial<Clip> = {}): Clip {
+  return {
+    id: 'p1', kind: 'page', quote: '论读书', note: '', tags: [],
+    pageContent: '读书足以怡情，足以傅彩，足以长才。其怡情也，最见于独处幽居之时。',
+    source: {
+      url: 'https://example.com/essay', title: '论读书', siteName: 'example.com',
+      author: '培根', publishedAt: new Date(2024, 4, 12).getTime(),
+    },
+    createdAt: new Date(2026, 11, 1).getTime(), updatedAt: 1000,
+    ...over,
+  };
+}
+
+describe('search covers page body', () => {
+  it('finds a page clip by a word only present in its body', () => {
+    const ix = new SearchIndex();
+    ix.build([pageClip(), clip('1', '完全不同的一句话')]);
+    const hits = ix.search('幽居');
+    expect(hits.length).toBe(1);
+    expect(hits[0].clip.id).toBe('p1');
+  });
+  it('body match ranks below a quote match', () => {
+    const ix = new SearchIndex();
+    ix.build([pageClip(), clip('1', '独处幽居')]);
+    expect(ix.search('幽居')[0].clip.id).toBe('1');
+  });
+});
+
+describe('citation export', () => {
+  const accessed = new Date(2026, 11, 5).getTime();
+
+  it('GB/T 7714 keeps author, title, publish date, access date, url', () => {
+    const s = citeClip(pageClip(), 'gbt7714', accessed);
+    expect(s).toBe('培根. 论读书[EB/OL]. (2024-05-12)[2026-12-05]. https://example.com/essay.');
+  });
+  it('GB/T falls back to site name, then 佚名', () => {
+    const noAuthor = pageClip({ source: { url: 'https://a.com/x', title: '标题', siteName: 'a.com' } });
+    expect(citeClip(noAuthor, 'gbt7714', accessed)).toContain('a.com. 标题');
+    const bare = pageClip({ source: { url: 'https://a.com/x', title: '标题' } });
+    expect(citeClip(bare, 'gbt7714', accessed)).toContain('佚名. 标题');
+  });
+  it('APA uses site as group author and n.d. when no date', () => {
+    const c = pageClip({ source: { url: 'https://a.com/x', title: '标题', siteName: 'a.com' } });
+    expect(citeClip(c, 'apa', accessed))
+      .toBe('a.com. (n.d.). 标题. https://a.com/x');
+  });
+  it('APA with author and date', () => {
+    expect(citeClip(pageClip(), 'apa', accessed))
+      .toBe('培根. (2024, May 12). 论读书. example.com. https://example.com/essay');
+  });
+  it('one citation per source url', () => {
+    const text = clipsToCitations(
+      [pageClip(), pageClip({ id: 'p2', quote: '另一段' }), clip('9', '别的页面')],
+      'apa', accessed,
+    );
+    expect(text.match(/\[\d+\]/g)).toHaveLength(2);
+    expect(text).toContain('论读书');
+  });
+});
+
+describe('markdown export of new kinds', () => {
+  it('page clip keeps its body', () => {
+    const md = clipsToMarkdown([pageClip()]);
+    expect(md).toContain('> 论读书');
+    expect(md).toContain('幽居');
+  });
+  it('image clip becomes a markdown image', () => {
+    const c = pageClip({ kind: 'image', quote: '封面', pageContent: undefined, imageUrl: 'https://a.com/i.png' });
+    expect(clipsToMarkdown([c])).toContain('![](https://a.com/i.png)');
+  });
+  it('caps very long page bodies at 20k chars', () => {
+    const c = pageClip({ pageContent: 'a'.repeat(50_000) });
+    const md = clipsToMarkdown([c]);
+    expect(md.length).toBeLessThan(30_000);
   });
 });

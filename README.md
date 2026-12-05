@@ -8,17 +8,23 @@ Find everything again with full-text search, tags, and a quiet card wall.
 
 No account. No server. No telemetry. Your data lives in your browser.
 
-## Features (v0.1)
+## Features (v0.3)
 
 - ✂️ **Clip anywhere** — floating button on selection, context menu, or `Alt+Shift+M`
 - 🖍 **Persistent highlights** — your clips stay highlighted when you revisit the page (CSS Custom Highlight API, `<mark>` fallback)
 - 💬 **Instant notes** — write a thought right after saving; the note box auto-collapses if you keep skipping it
-- 🔍 **Real search** — local inverted index with CJK bigram tokenization, relevance ranking, hit highlighting
+- 🔍 **Real search** — local inverted index with CJK bigram tokenization, relevance ranking, hit highlighting; whole-page clips are indexed by body text
 - 🏷 **Tags & source filters**, trash with 30-day auto-purge
+- 🗂 **Collections** — group cards into projects, filter by collection, create one straight from a card
+- 📄 **Whole-page clips** — readability-style extraction saves the article body as one card (`kind: 'page'`), searchable and exportable
+- 🖼 **Image clips** — right-click any picture to keep it with its alt text and source page
+- 🧾 **Citation export** — GB/T 7714-2015 or APA 7 bibliography from your library, one entry per source URL
+- ☁️ **WebDAV sync** — 坚果云 / Nextcloud / Synology / any WebDAV: one JSON bundle in a folder, last-write-wins merge, tombstones so deleted cards stay deleted, 5–60 min auto-sync, first sync asks for host permission only for your server
 - 🧱 **Two views** — Workbench (timeline) & Card Wall (masonry)
 - 🌙 **Daily recall** — 3 random old cards in the popup, deterministic per day
-- ↩️ **Jump back** — Text Fragment links return you to the exact sentence
-- 📦 **Export/Import** — JSON backup (merge by `updatedAt`) & Markdown export
+- ↩️ **Jump back** — Text Fragment links return you to the exact sentence; page and image cards open the original directly
+- ⌨️ **Address-bar search** — type `mk` + space in the omnibox to search your cards
+- 📦 **Export/Import** — JSON backup (v2, includes collections; v1 bundles still import) & Markdown export
 - 🌗 Warm-paper light / warm-ink dark theme · 中文 & English
 
 ## Install (developer mode)
@@ -34,7 +40,23 @@ npm install
 npm run icons      # regenerate PNG icons (pure Node, no deps)
 npm run build      # esbuild -> dist/
 npm run typecheck  # tsc --noEmit
-npm test           # vitest (search / url / export / review logic)
+npm test           # vitest (core / sync logic)
+npm run verify     # typecheck + test + build, in one go
+```
+
+### Repo layout
+
+```
+.
+├─ src/                 # extension source (background / content / popup / library / lib)
+├─ static/              # manifest, icons, CSS, _locales — copied verbatim into dist/
+├─ test/                # vitest suites, pure logic (no browser needed)
+├─ scripts/
+│  ├─ build.mjs         # esbuild bundle + static copy -> dist/
+│  └─ gen-icons.mjs     # regenerate PNG icons
+├─ docs/                # product & policy docs
+├─ dist/                # build output (gitignored) ← load this folder unpacked
+└─ releases/            # historical packaged builds (gitignored)
 ```
 
 ### Architecture
@@ -47,9 +69,12 @@ src/
 ├─ library/             # full-page app: workbench / wall / trash / settings
 ├─ ui/common.tsx        # shared components, theme & i18n hooks
 └─ lib/
-   ├─ db.ts             # Dexie (IndexedDB) storage, soft-delete, backup merge
+   ├─ db.ts             # Dexie (IndexedDB) storage, soft-delete, collections, backup merge
    ├─ anchor.ts         # text anchoring: exact + prefix/suffix + offset, graceful degradation
+   ├─ clipper.ts        # readability-style article extraction for whole-page clips
+   ├─ cite.ts           # GB/T 7714 / APA 7 citation export
    ├─ search.ts         # tokenizer + inverted index + IDF scoring
+   ├─ sync.ts           # WebDAV client + last-write-wins merge
    ├─ export.ts         # Markdown / JSON bundle
    ├─ settings.ts       # chrome.storage.local preferences
    └─ url.ts            # normalization + Text Fragment links
@@ -60,12 +85,26 @@ src/
 - Content scripts never touch IndexedDB directly — all data flows through the background worker (single writer).
 - Highlights use the CSS Custom Highlight API where available: zero DOM mutation, SPA-safe; `<mark>` wrapping is the fallback.
 - Anchors store `exact + prefix + suffix + offset`; on page changes we re-locate by context score and silently degrade (the card is never lost).
-- Permissions: only `storage` + `contextMenus`. No host permissions, no network calls.
+- Permissions: `storage`, `contextMenus`, `alarms`. No host permission up front — the optional one is requested per-server, only when you switch WebDAV sync on. No network calls otherwise.
+
+## Sync setup (坚果云 example)
+
+1. 坚果云 → 账户信息 → 安全选项 → **添加应用密码**
+2. Marklet → 设置 → 同步（WebDAV）: server `https://dav.jianguoyun.com/dav/`, your account, that app password
+3. Toggle **自动同步** — the first time Chrome asks for access to that server only (`dav.jianguoyun.com`), not every site
+4. The bundle lives at `<server>/<folder>/marklet-backup.json`; `folder` defaults to `marklet`
+
+Other servers: Nextcloud (`https://host/remote.php/dav/files/<user>/`), Synology, Alist, or a self-hosted WebDAV over plain `http://`.
 
 ## Roadmap
 
-- P1: collections, full-page clipping, citation export (GB/T 7714 / APA), WebDAV sync, omnibox search, image clips, optional BYO-key AI
+- v0.3 (current): WebDAV sync with LWW merge and tombstones
+- P1 remainder: conflict review UI, optional BYO-key AI
 - P2: semantic search, backlinks, PDF & OCR, more sync targets
+
+## Privacy
+
+No account, no Marklet servers, no telemetry. Clips and notes stay in IndexedDB; WebDAV sync only talks to the server you configure. Details: [docs/privacy.md](docs/privacy.md).
 
 ## License
 
