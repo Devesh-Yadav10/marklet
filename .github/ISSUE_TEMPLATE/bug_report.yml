@@ -1,0 +1,95 @@
+name: Bug report
+description: Something is broken — clipping, highlights, search, the library UI or sync.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please **do not paste clips, page text or WebDAV credentials** — redact anything private first.
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps, then expected vs. actual.
+      placeholder: |
+        1. Open https://example.com/article
+        2. Select a paragraph and click the floating quote
+        3. Reload the page
+        Expected: the sentence is still highlighted
+        Actual: nothing is painted
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Marklet version
+      description: Shown on the extension card in chrome://extensions.
+      placeholder: 0.9.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Browser
+      options:
+        - Chrome
+        - Edge
+        - Another Chromium browser (Brave, Vivaldi, Arc…)
+    validations:
+      required: true
+
+  - type: input
+    id: browser-version
+    attributes:
+      label: Browser version
+      placeholder: "Chrome 143.0.7499.0 on macOS 15"
+    validations:
+      required: true
+
+  - type: input
+    id: url
+    attributes:
+      label: Page where it happened
+      description: A public URL if possible; write "private page" if you cannot share it.
+      placeholder: https://…
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Capture (floating button, context menu, shortcut)
+        - Highlights on revisit
+        - Search and filters
+        - Library UI (workbench, wall, trash, settings)
+        - WebDAV sync, snapshots, conflicts
+        - Export, import, citations
+        - Install and first run
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: console
+    attributes:
+      label: Console output
+      description: |
+        Errors from the page console, the popup inspector, or the service worker
+        (chrome://extensions → Marklet → *service worker* → Inspect).
+      render: shell
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I searched existing issues for the same problem.
+          required: true
+        - label: I am running a build from a release or from current `main`, not an old copy.
+          required: true
+        - label: This is not a security issue (those go through SECURITY.md).
+          required: true

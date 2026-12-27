@@ -1,233 +1,265 @@
 # Changelog
 
+All notable changes to Marklet. Versions follow the extension's own numbering; pre-1.0 releases may break storage compatibility only through the migrations described here.
+
 ## 0.9.0 — 2026-12-05
 
-「信任」：同步从“能跑”变成“敢把数据交出去”。这一版不新增摘录能力，只补同步的安全边界、可解释性和可恢复性。
+**"Trust."** Sync goes from "it runs" to "I am willing to hand it my data." No new capture surface; this release is about the security boundaries, explainability and recoverability of sync.
 
 ### Added
-- **应用密码加密**：WebCrypto AES-GCM 256 加密后写入 `chrome.storage.local`；PBKDF2-SHA-256 100,000 次派生密钥，salt 单独保存。旧版明文密码在首次读取设置时自动迁移并从 `marklet_settings` 删除。
-- **跨上下文同步锁**：Web Locks `marklet-sync` + `ifAvailable`；并发触发时只有一个执行，其余返回 `busy`，不会重复拉取/上传。
-- **同步历史**：最近 20 次同步尝试，成功与失败都记录；包含新增/更新/总数、是否上传、冲突数、耗时、每日快照 id 与快照上传错误。
-- **每日快照与恢复**：本地 IndexedDB 保存快照，按天去重（`daily-YYYY-MM-DD`），最多 20 份；每次成功同步上传 `<folder>/snapshots/YYYY-MM-DD.json`。
-- **恢复预览**：恢复前展示卡片新增/更新/移除/未变、活跃/墓碑数、集合增改删，以及最多 6 条样例；确认后才写入。
-- **Checkpoint 与一次撤销**：恢复前自动保存当前数据为 checkpoint；恢复后 toast 提供一次“撤销恢复”。
-- **集合冲突**：集合改名/删除与卡片冲突分开入队，设置页可对比本地/云端并选择保留哪一边；队列上限 50 条。
-- **墓碑裁剪覆盖集合**：超过 30 天的卡片与集合墓碑会同时裁掉，避免回收站清理后又被远端拉回。
-- **设置页同步详情**：上次同步结果、新增/更新/总数、耗时、每日快照状态、快照上传失败提示、上次恢复可撤销条。
+
+- **App password encryption** — the WebDAV password is encrypted with WebCrypto AES-GCM 256 before it reaches `chrome.storage.local`; the key is derived with PBKDF2-SHA-256 (100,000 iterations) and the salt is stored separately. A legacy plaintext password is migrated on the first settings read and removed from `marklet_settings`.
+- **Cross-context sync lock** — Web Locks `marklet-sync` with `ifAvailable`; concurrent triggers run one at a time and the rest return `busy` instead of double-pulling or double-pushing.
+- **Sync history** — the last 20 attempts, successes and failures alike: added/updated/total, whether the bundle was pushed, conflict count, duration, daily snapshot id and snapshot upload error.
+- **Daily snapshots and restore** — snapshots in local IndexedDB, deduplicated per day (`daily-YYYY-MM-DD`), max 20; each successful sync uploads `<folder>/snapshots/YYYY-MM-DD.json`.
+- **Restore preview** — before writing, show cards added/updated/removed/unchanged, active and tombstone counts, collections added/changed/removed, and up to six samples.
+- **Checkpoint and one-step undo** — current data is checkpointed before a restore, and a toast offers a single "undo restore".
+- **Collection conflicts** — renamed or deleted collections queue separately from card conflicts; the settings page compares both sides and lets you keep one. Queue capped at 50.
+- **Tombstone pruning covers collections** — card and collection tombstones older than 30 days are pruned together, so a record cleared from trash is not pulled back from the remote.
+- **Sync detail in settings** — last result, counts, duration, daily snapshot state, snapshot-upload failure, and the undoable restore row.
 
 ### Changed
-- `SyncResult` 增加 `snapshotId` 与 `durationMs`；`conflicts` 现在包含卡片冲突与集合冲突。
-- `SyncStatus` 增加 `lastSnapshotAt`、`lastSnapshotError`、`lastDurationMs`、`lastHistoryId`。
-- Dexie 升级到 v5，新增 `snapshots` 表；`restoreBundle` 在单事务内整体替换卡片与集合。
-- 导出备份仍然只包含 `clips` 与 `collections`，不包含设置、密码或同步状态。
-- 版本号统一到 0.9.0（manifest / package.json / package-lock.json）。
+
+- `SyncResult` gains `snapshotId` and `durationMs`; `conflicts` now counts card plus collection conflicts.
+- `SyncStatus` gains `lastSnapshotAt`, `lastSnapshotError`, `lastDurationMs`, `lastHistoryId`.
+- Dexie upgraded to v5 with a new `snapshots` table; `restoreBundle` replaces clips and collections inside one transaction.
+- Backup export still contains only `clips` and `collections` — no settings, no password, no sync state.
+- Version unified to 0.9.0 across `manifest.json`, `package.json` and `package-lock.json`.
 
 ### Security note
-这层加密解决的是“明文密码出现在 storage 导出、DevTools 或备份里”，不是“浏览器 profile 被攻破后的保险库”。密钥材料来自扩展运行时 id 与本地 salt，任何能在扩展上下文里执行的代码仍可解密；需要抗本地攻击时应改用用户口令或系统钥匙串，这是后续版本的事。
+
+This layer solves "the password appears in plaintext in a storage export, DevTools or a backup". It is not a vault against a compromised browser profile: the key material comes from the extension runtime id plus a local salt, so any code executing in the extension context can still decrypt. Resisting local attackers needs a user passphrase or the OS keychain, which is deferred to a later release.
 
 ### Verified
-- `npm run typecheck` 通过；`npm test` 81 项全绿（core 38 + sync 28 + duplicates 10 + snapshots 5）；`npm run build` 通过。
-- 无头 Chrome 158 + 两个独立 profile（A/B）加载同一 WebDAV：
-  - 明文密码迁移后，`marklet_settings.sync` 无 `password`，`marklet_sync_password` / `marklet_secret_salt` 存在。
-  - A/B 基础同步 2 张卡片；集合改名冲突入队，UI 分别验证“保留本地”和“保留云端”都能消解。
-  - 快照恢复预览显示 `+0 ~0 -1`，确认后卡片从 3 张回到 2 张，checkpoint 写入，撤销后回到 3 张。
-  - 6 个并发 `sync-now`：1 个成功，5 个 `busy`，历史只新增 1 条。
-  - 导出 `marklet-backup-2026-12-05.json` 不含 `password` / `app-pass`，仅含 `app/version/exportedAt/clips/collections`。
-- 远端生成 `marklet-backup.json` 与 `snapshots/2026-12-05.json`。
+
+- `npm run typecheck` passes; `npm test` green at 81 tests (core 38 + sync 28 + duplicates 10 + snapshots 5); `npm run build` passes.
+- Headless Chrome 158 with two independent profiles (A/B) against one WebDAV server:
+  - After the plaintext migration, `marklet_settings.sync` has no `password`, while `marklet_sync_password` and `marklet_secret_salt` exist.
+  - A/B sync two cards; a collection rename conflict is queued and both "keep local" and "keep cloud" dismiss it.
+  - Restore preview shows `+0 ~0 -1`; confirming takes the library from 3 cards back to 2, a checkpoint is written, and undo returns it to 3.
+  - Six concurrent `sync-now` calls: one succeeds, five return `busy`, and history gains exactly one row.
+  - The export `marklet-backup-2026-12-05.json` contains no `password` or app password — only `app/version/exportedAt/clips/collections`.
+- The remote ends up with `marklet-backup.json` and `snapshots/2026-12-05.json`.
 
 ## 0.8.0 — 2026-12-05
 
-「库」从一张卡片列表变成可以整理、批量处理、去重和追溯的知识库。捕捉链路没有改，这一版把注意力放在“存下来之后”。
+**"Library."** The card list becomes something you can organise, batch-process, deduplicate and trace. Capture is untouched; the attention moves to what happens after saving.
 
 ### Added
-- **时间线**：工作台默认按天分组，组头显示“今天 / 昨天 / 具体日期”，卡片元信息补上具体时间。
-- **筛选预设**：全部 / 无批注 / 最近 7 天 / 重复项；与原有的集合、标签、站点筛选叠加，不互相覆盖。
-- **搜索快捷键**：`/` 或 `Ctrl/Cmd+F` 聚焦搜索框；`Esc` 按层级退出——先关弹层，再退选择，再清搜索词，最后清筛选。
-- **选择模式**：整卡点击勾选，支持全选当前结果、批量导出 Markdown / JSON、批量删除；选择时隐藏展开和编辑，避免误触。
-- **重复识别**：判定键为 `kind + normalizeUrl(canonicalUrl || url) + NFKC(quote) + 折叠空白 + 小写`；完整页与句子卡不会因为标题相同被误合并。
-- **无损合并**：保留最早 `createdAt`，合成所有不重复的想法与标签并集，集合取主卡或首个有集合的副卡，来源字段按“先主卡、后副卡”补齐；副卡写 `deletedAt` 进回收站，不物理删除。
-- **合并可撤销**：合并前保留主卡与副卡快照，6 秒 toast 内可整组还原。
-- **整卡编辑**：引文、想法、标签、集合、来源标题 / 链接 / 站点都能改；链接做 `new URL()` 校验，没有改动时保存按钮禁用，避免假的 `updatedAt`。
-- **统计**：总卡片、有批注、批注率、今日新增、重复组，只展示，不做 streak 和评分。
-- **今日回看**：从 7 天前的卡片里按天确定性挑一张，同一天固定，可换一张，点击滚动到原卡。
-- **空 / 骨架 / 错误态**：首次载入显示三张骨架卡；载入失败给出重试；筛选无结果给出“清除筛选”，空库仍保留示例卡片与使用指南。
+
+- **Timeline** — the workbench groups by day by default, with "Today / Yesterday / date" headings and exact times in card metadata.
+- **Filter presets** — All / No note / Last 7 days / Duplicates, stacking on top of collection, tag and source filters instead of replacing them.
+- **Search shortcuts** — `/` or `Ctrl/Cmd+F` focuses search; `Esc` backs out layer by layer: overlay, then selection, then query, then filters.
+- **Selection mode** — click cards to select, select all current results, bulk export as Markdown or JSON, bulk delete; expansion and editing are hidden while selecting to prevent misclicks.
+- **Duplicate detection** — keyed on `kind + normalizeUrl(canonicalUrl || url) + NFKC(quote) + collapsed whitespace + lowercase`, so whole-page and sentence cards never merge just because they share a title.
+- **Lossless merge** — keeps the earliest `createdAt`, unions all distinct notes and tags, takes the primary card's collection (or the first secondary card that has one), fills source fields primary-first; the secondary card is trashed via `deletedAt`, never hard-deleted.
+- **Undoable merge** — primary and secondary snapshots are held for a 6-second toast that restores the whole group.
+- **Full-card edit** — quote, note, tags, collection, source title/URL/site; URLs validated with `new URL()`, and the save button stays disabled when nothing changed, so `updatedAt` never lies.
+- **Stats** — total cards, cards with notes, note ratio, added today, duplicate groups. Display only: no streaks, no scores.
+- **Today's revisit** — one card older than seven days, deterministic per day, skippable, scrolls to the original card.
+- **Empty, skeleton and error states** — three skeleton cards on first load, retry on failure, "clear filters" on an empty result set, and sample cards plus a guide on a genuinely empty library.
 
 ### Changed
-- `updateClip` 的 patch 支持 `source`，写入前统一 normalize `url / pageUrl / canonicalUrl`。
-- `ClipMeta` 同时显示日期与时间；`dateHeading` 支持中英文的“今天 / 昨天”。
-- 批量删除改为单事务 + 单次广播，30 张卡不会触发 30 次刷新。
-- 工作台筛选区、预设区、统计区统一到 760px 内容宽度，和卡片对齐。
-- 版本号统一到 0.8.0（manifest / package.json / package-lock.json）。
+
+- `updateClip` patches accept `source`, and `url / pageUrl / canonicalUrl` are normalised before writing.
+- `ClipMeta` shows date and time; `dateHeading` handles "today/yesterday" in both languages.
+- Bulk delete is one transaction and one broadcast — 30 cards no longer trigger 30 refreshes.
+- Workbench filters, presets and stats align to a 760 px content column with the cards.
+- Version unified to 0.8.0.
 
 ### Verified
-- 单元测试 70 项全绿（新增重复键、分组、合并、预览 10 项）。
-- 无头 Chrome：3 张卡片中识别 1 组重复 → 合并后剩 2 张，DB 中主卡保留两条想法与标签并集，副卡为 tombstone → 撤销恢复 3 张。
-- 批量选择 3 张 → 删除到回收站 → 撤销恢复；整卡编辑改引文与标题，保存按钮从禁用到可用；`/` 聚焦搜索、输入“编辑”命中 1 张、`Esc` 清空。
-- 性能（无头 Chrome，1200×900）：1,000 张首屏 149ms；10,000 张搜索“判断”138ms。首屏目标 300ms、搜索目标 250ms 均满足，暂不引入 Worker。
+
+- 70 unit tests green, including 10 new ones for duplicate keys, grouping, merge and preview.
+- Headless Chrome: one duplicate group found among 3 cards → merge leaves 2, the DB keeps the union of notes and tags on the primary card and a tombstone for the secondary → undo restores 3.
+- Select 3 cards → delete to trash → undo restores; full-card edit changes quote and title and the save button goes from disabled to enabled; `/` focuses search, typing "编辑" matches 1 card, `Esc` clears it.
+- Performance (headless Chrome, 1200×900): 1,000 cards first paint 149 ms; search over 10,000 cards 138 ms. Targets of 300 ms first paint and 250 ms search are met, so no worker was introduced.
 
 ### Known limitations
-- 搜索索引仍随 `clips` 全量重建；10k 张可用，但增量 `upsert/remove` 留到后续。
-- 搜索结果上限 500 条（沿用 v0.7），超出部分不参与当前选择与批量导出。
-- 合并撤销快照只存在当前页面内存里，刷新或关闭页面后只能从回收站逐张恢复。
-- 今日回看只按 7 天时间窗和日期种子选卡，库内尚未读取 `reviews` 的复习间隔；弹窗仍按复习记录选卡。
-- 文档中承诺的“PDF / OCR、加密同步、快照恢复、AI”不在本版范围。
+
+- The search index is still rebuilt wholesale from `clips`; usable at 10k, but incremental `upsert/remove` is deferred.
+- Search results cap at 500 rows (as in 0.7); beyond that, results do not participate in selection or bulk export.
+- The merge-undo snapshot lives in page memory only — after a refresh you restore card by card from the trash.
+- Today's revisit uses a seven-day window and a date seed; the workbench still ignores review intervals from `reviews` (the popup does read them).
+- The "PDF / OCR, encrypted sync, snapshot restore, AI" items promised in the docs are explicitly out of scope for this version.
 
 ## 0.7.0 — 2026-12-05
 
-捕捉链路从“先开表单再保存”改成“先保存，再决定要不要写”。这一版主要解决三件事：保存摩擦、来源回跳、SPA 路由串页。
+The capture chain moves from "open a form, then save" to "save first, decide later whether to write anything". Three problems drove this release: friction at save time, broken source links, and SPA routes bleeding into each other.
 
 ### Added
-- **单击即存**：选中文字后点浮动引号，卡片立即落库；保存失败才提示重试，不再让批注框阻塞保存。
-- **页面内保存 toast**：保存后出现“写想法 / 标签 / 撤销 / 打开卡片库”；`Enter` 提交，`Shift+Enter` 换行，`Esc` 关闭。
-- **自适应批注**：空批注连续关闭 3 次后自动收起输入框；写过一次想法即清零。滚动继续阅读、被下一次保存顶替、撤销都不计数。
-- **保存后可撤销**：toast 里的“撤销”把卡片移入回收站，并立即清掉页面高亮。
-- **来源元数据升级**：canonical / og:url / twitter:url、JSON-LD（含 `@graph`）、标题去站点后缀、站点名推断；作者与发布时间继续保留。
-- **真实页面地址与规范地址分离**：`ClipSource` 新增 `pageUrl`（保留 hash，用于高亮绑定）与 `canonicalUrl`（去 tracking/hash，用于去重与引用）。
-- **Text Fragment 构造升级**：保留 `#/route` 普通 hash，替换已有 `:~:text=` 而不是叠加，支持 prefix/suffix 区分重复句。
+
+- **One-click save** — clicking the floating quote after selecting text files the card immediately; only a failed save asks for a retry, and the note box never blocks it again.
+- **In-page save toast** — offers note, tags, undo and open-library; `Enter` submits, `Shift+Enter` adds a line, `Esc` dismisses.
+- **Adaptive note prompt** — after three consecutive dismissals with an empty note the input collapses; writing once resets the count. Scrolling on, a newer save, and undo do not count.
+- **Undo after saving** — the toast's undo trashes the card and clears the page highlight immediately.
+- **Richer source metadata** — canonical / `og:url` / `twitter:url`, JSON-LD (including `@graph`), site-suffix stripping from titles, site-name inference; author and published time are kept.
+- **Real page URL separated from canonical URL** — `ClipSource` gains `pageUrl` (hash preserved, used for highlight binding) and `canonicalUrl` (tracking and hash stripped, used for dedupe and citations).
+- **Better Text Fragments** — a plain `#/route` hash is preserved, an existing `:~:text=` is replaced rather than stacked, and prefix/suffix disambiguates repeated sentences.
 
 ### Fixed
-- **SPA hash 路由串页**：同一文档的 `#/a` 与 `#/b` 以前共用卡片和高亮；现在新卡片按 `source.pageUrl` 绑定，旧卡片才回退到 `source.url`。
-- **来源回跳丢锚点**：`textFragmentUrl` 不再 `split('#')[0]`；带 `#section` / `#/route` 的页面可以正确回跳。
-- **带 tracking 的 canonical 重复**：`source.url` 统一去 tracking；同一页带 `utm_*` / `fbclid` 不会重复建卡。
-- **保存连点竞态**：增加 `captureSaving` 锁，快速双击不会创建两张卡。
-- **toast 监听器累积**：多次保存不再叠加 `mouseenter/mouseleave` 处理器，旧定时器也不会关掉新 toast。
+
+- **SPA hash routes bleeding across views** — `#/a` and `#/b` in one document used to share cards and highlights; new cards bind by `source.pageUrl`, and only old cards fall back to `source.url`.
+- **Source links losing their anchor** — `textFragmentUrl` no longer splits on `#`, so pages with `#section` or `#/route` return correctly.
+- **Duplicate cards from tracking parameters** — `source.url` is normalised without tracking, so the same page with `utm_*` or `fbclid` no longer creates a second card.
+- **Double-save race** — a `captureSaving` lock stops a fast double-click from creating two cards.
+- **Toast listener accumulation** — repeated saves no longer stack `mouseenter/mouseleave` handlers, and an old timer cannot close a new toast.
 
 ### Changed
-- 浮动按钮、右键菜单、`Alt+Shift+M` 统一走即时保存；图片与整页剪藏仍保留原有保存面板。
-- 页面内高亮提示、卡片库来源链接、Markdown 导出的回跳地址统一优先使用 `pageUrl`。
-- 数据库升到 v4，新增 `source.pageUrl` 索引；旧库原地升级，不迁移、不重写旧卡片。
-- 版本号统一到 0.7.0（manifest / package.json / package-lock.json）。
+
+- The floating button, context menu and `Alt+Shift+M` all use instant save; image and whole-page clips keep their own panels.
+- Highlight hints, source links in the library, and Markdown export links all prefer `pageUrl`.
+- Database upgraded to v4 with a `source.pageUrl` index; existing databases upgrade in place, with no migration or rewrite of old cards.
+- Version unified to 0.7.0.
 
 ### Verified
-- 单元测试 60 项全绿（新增 hash 路由、Text Fragment 替换、prefix/suffix 3 项）。
-- 无头 Chrome：浮动按钮单击保存；toast 写批注入库；同页重复保存被拦截；`#/a` 与 `#/b` 各自高亮、互不串页；刷新后高亮恢复。
-- 整页剪藏回归：保留被高亮包裹的句子、作者与发布时间；同页第二次整页剪藏仍被拦截。
-- 卡片库回归：删除 → 高亮消失；撤销 → 高亮恢复；双标签页同步。
+
+- 60 unit tests green, including new cases for hash routes, Text Fragment replacement and prefix/suffix.
+- Headless Chrome: one-click save from the floating button; a note from the toast lands in the DB; a repeat save on the same page is blocked; `#/a` and `#/b` each keep their own highlights; highlights restore after a reload.
+- Whole-page clipping regression: sentences wrapped in a highlight survive, author and published time are kept, a second whole-page clip of the same page is still blocked.
+- Library regression: delete makes the highlight disappear; undo restores it; two tabs stay in sync.
 
 ### Known limitations
-- 0.7 之前保存的旧卡片没有 `pageUrl`，在 hash 路由页面仍可能回退到规范 URL，共用同一份高亮；新卡片不受影响。
-- 集合改名/删除仍未进入同步冲突队列。
-- 全文索引仍是全量构建 + 线性检索，v0.8 再做增量索引。
+
+- Cards saved before 0.7 have no `pageUrl` and may fall back to the canonical URL on hash-routed pages, sharing one set of highlights; new cards are unaffected.
+- Collection rename and delete still bypass the sync conflict queue.
+- The full-text index is still built wholesale and searched linearly; incremental indexing arrives in 0.8.
 
 ## 0.6.0 — 2026-12-05
 
-产品审计后的缺陷修复与体验优化。这一版没有加花哨功能，主要是把“看起来有、实际没生效”的部分修好。
+A post-audit pass. Nothing flashy — mostly repairing things that looked present and were not actually in effect.
 
 ### Fixed
-- **页内高亮与整页重复检测失效（核心）**：`activeClipsByUrl` 查询 `source.url`，但数据库只建了 `[source.url+deletedAt]` 复合索引；IndexedDB 不会为 `deletedAt === undefined` 的活跃卡片建复合索引项，查询因此一直返回空数组。刷新页面后高亮不恢复、`pageAlreadyClipped` 永远拦不住重复剪藏，根因都在这里。新增 v3 独立索引，老库自动升级并回填。
-- **整页剪藏吞掉高亮句**：`blockText` 把 `[data-marklet]` 节点直接 `remove()`，被高亮包裹的句子会从正文中消失。改为保留 `<mark>` 内文本、只移除真正的宿主/样式节点。
-- **高亮在删卡后残留**：`renderHighlights` 在 `clips.length === 0` 时直接返回，最后一条高亮会一直留在页面上；现在先清空注册表。
-- **MutationObserver 全页重建风暴**：原先用 `getRootNode().isEqualNode(shadow)` 判断“是否自己的改动”，对任何页面节点都为 false，动态页面每 800ms 全量重建文本映射；在 contenteditable 里打字也会触发。现在正确忽略宿主与可编辑区域，拖到 1200ms，并在后台标签页跳过重绘。
-- **跨页编辑不同步**：删除/恢复/改批注后，已打开网页的高亮不会更新。新增数据变更广播（BroadcastChannel + `chrome.storage.local` 修订号），内容脚本与卡片库、弹窗即时刷新。
-- **回收站墓碑复活循环**：本地 30 天清理会硬删除卡片，但远端 bundle 永久保留墓碑，下次同步又把墓碑拉回来。同步前裁剪过期墓碑，两端最终一致。
-- **搜索正文命中导致卡顿**：查询命中整页剪藏时会把每张卡片的 10 万字正文全部展开渲染；现改为显示命中上下文片段，需要时再展开。单条文本的命中高亮上限 200 处。
-- **Toast 计时器竞态**：连续提示时前一个定时器会提前清掉后一个提示；改为可取消的单定时器。
+
+- **On-page highlights and whole-page duplicate detection silently dead (critical).** `activeClipsByUrl` queried `source.url`, but the database only had a `[source.url+deletedAt]` compound index, and IndexedDB builds no compound entry when `deletedAt` is `undefined` — so the query always returned an empty array. That single bug caused both "highlights do not come back after a reload" and "the same page can be clipped repeatedly". A v3 standalone index fixes it, and old databases upgrade with a backfill.
+- **Whole-page clipping swallowed highlighted sentences.** `blockText` called `remove()` on `[data-marklet]` nodes, deleting the very sentences a highlight wrapped. Text inside `<mark>` is now preserved; only genuine host and style nodes are removed.
+- **Highlights lingered after a card was deleted.** `renderHighlights` returned early when `clips.length === 0`, leaving the last highlight painted; the registry is now cleared first.
+- **MutationObserver rebuilt the whole page.** The "is this my own mutation" check compared `getRootNode().isEqualNode(shadow)`, which is false for any page node, so dynamic pages rebuilt the text map every 800 ms — typing in a `contenteditable` included. The host and editable regions are now ignored properly, the debounce moved to 1200 ms, and background tabs skip repaints.
+- **Cross-page edits did not propagate.** Deleting, restoring or re-noting a card left open pages stale. A data-change broadcast (`BroadcastChannel` plus a revision number in `chrome.storage.local`) now refreshes content scripts, the library and the popup immediately.
+- **Trash tombstones resurrected in a loop.** The local 30-day purge hard-deleted cards while the remote bundle kept their tombstones forever, so the next sync pulled them back. Expired tombstones are pruned before syncing, and both sides converge.
+- **Search stalled when a query hit a whole-page body.** Each matching card expanded 100k characters of body text for rendering. Matching now shows a context snippet and expands on demand, with a 200-hit cap per text.
+- **Toast timer race.** Consecutive toasts let an earlier timer clear the newer one; a single cancellable timer replaces them.
 
 ### Added
-- **删除可撤销**：卡片移入回收站后，Toast 里提供 6 秒「撤销」，直接恢复原卡。
-- **弹窗搜索可接力**：搜索结果底部新增「在卡片库中查看全部」，带着查询词打开卡片库。
-- **今日回顾去重并读取复习记录**：不再和「最近摘录」重复；优先挑 3 天内没回顾过的卡片，复习记录终于参与选卡。
-- **引用元数据更完整**：文本/图片摘录也记录页面的作者与发布时间，APA / GB/T 7714 引用不再只有网页摘录才有作者。
-- **跨标签页一致**：回收站永久删除、清空回收站都会广播，其他打开的卡片库同步更新。
+
+- **Undoable delete** — a trashed card offers a 6-second undo that restores it directly.
+- **Popup search handoff** — search results end with "view all in library", which opens the library with the query carried over.
+- **Daily recall reads review history** — it no longer duplicates "recent clips" and prefers cards not recalled in the last three days.
+- **More complete citation metadata** — text and image clips also record page author and published time, so APA and GB/T 7714 entries have authors beyond whole-page clips.
+- **Cross-tab consistency** — permanent delete and empty-trash broadcast, so other open libraries update.
 
 ### Changed
-- 卡片库从固定 5 秒全量轮询改为「写操作广播 + 60 秒兜底 + 回到前台刷新」，大库不再每 5 秒重建一次搜索索引。
-- `manifest` 明确 `minimum_chrome_version: 116`；移除已无必要的 `<mark>` 高亮降级路径，避免包裹节点污染锚点偏移。
-- 版本号统一到 0.6.0（manifest / package.json / package-lock.json）。
+
+- The library drops fixed 5-second polling for "write broadcast + 60-second fallback + refresh on focus", so a large library no longer rebuilds its search index twice a minute.
+- `manifest` now sets `minimum_chrome_version: 116`, and the no-longer-needed `<mark>` highlight fallback was removed to stop wrapper nodes polluting anchor offsets.
+- Version unified to 0.6.0.
 
 ### Verified
-- 单元测试 55 项全绿（新增锚点上下文择优 2 项、墓碑裁剪 2 项）。
-- 无头 Chrome 端到端：v0.5.0 数据库原地升级后旧卡片仍可按 URL 取回；保存文本 → 刷新页面高亮恢复；卡片库删除 → 页面高亮即时消失；撤销 → 高亮恢复。
-- 两个卡片库标签页：A 删除卡片，B 在 1 秒内同步减少；撤销后同步恢复。
+
+- 55 unit tests green, including two new anchor context-preference cases and two tombstone-pruning cases.
+- Headless Chrome end-to-end: a v0.5.0 database upgrades in place and old cards are still retrievable by URL; saving text and reloading restores the highlight; deleting in the library removes the page highlight immediately; undo brings it back.
+- Two library tabs: A deletes, B shrinks within a second, and undo restores on both.
 
 ### Known limitations
-- SPA 的 hash 路由仍按去掉 hash 的 URL 归档，同一文档的不同 hash 视图会共用卡片与锚点；要彻底解决需要给 `source.url` 增加路由维度并迁移旧数据。
-- 集合改名/删除还没有进入同步冲突队列，跨设备同时改集合仍按 LWW 静默处理。
-- 全文索引对单页正文只索引前 30k 字符，超出部分仍可用整串包含匹配，但不参与分词打分。
+
+- SPA hash routes are still archived by hash-stripped URL, so different views of one document share cards and anchors. A real fix needs a route dimension on `source.url` plus a data migration.
+- Collection rename and delete still skip the sync conflict queue; concurrent edits across devices fall back to silent LWW.
+- The full-text index covers only the first 30k characters of a page body; the rest still matches by substring but does not contribute to token scoring.
 
 ## 0.5.0 — 2026-12-05
 
-首次安装的引导：从「装完不知道干什么」到三步上手。
+First-run guidance: from "installed, now what" to three steps.
 
 ### Added
-- **欢迎页**：首次安装自动打开（仅 `reason === 'install'`，更新不打扰）；三步说明「选中 → 写一句 → 回库」，附快捷键、固定到工具栏提示、本地优先与可选同步的说明。
-- **示例数据**：欢迎页可一键载入 3 张示例卡片并归入「开始使用」集合；重复点击复用同名集合，不会堆出多个。
-- 卡片库空状态新增「载入 3 张示例卡片」与「使用指南」，没内容时也有下一步。
-- 设置页脚新增「使用指南」，随时重新打开欢迎页；欢迎页跟随主题与语言（中 / 英）。
-- 构建新增 `welcome` 入口与 `welcome.html`。
+
+- **Welcome page** — opens automatically on first install (only when `reason === 'install'`, never on update); three steps "select → write a line → return to the library", plus shortcuts, pin-to-toolbar, local-first and optional-sync notes.
+- **Sample data** — one click loads three sample cards into a "Getting started" collection; clicking again reuses the collection instead of stacking duplicates.
+- **Empty library states** — "load three sample cards" and "usage guide" so an empty library still has a next step.
+- **Settings footer guide link** — reopens the welcome page at any time; follows theme and language (English/Chinese).
+- A new `welcome` build entry and `welcome.html`.
 
 ### Changed
-- 版本号统一到 0.5.0（manifest / package.json / package-lock.json）。
+
+- Version unified to 0.5.0.
 
 ### Verified
-- 全新配置安装 → 欢迎页自动打开；点击载入 → IndexedDB 中 3 张卡片 + 1 个集合；打开卡片库可见 3 张示例卡。
-- 单元测试 51 项保持全绿，`typecheck` 与构建通过。
+
+- Fresh install in a clean profile opens the welcome page; loading samples writes 3 cards and 1 collection to IndexedDB, all visible in the library.
+- 51 unit tests stay green; typecheck and build pass.
 
 ## 0.4.0 — 2026-12-05
 
-同步冲突审查：两台设备改同一条时，不再静默覆盖。
+Reviewable sync conflicts: two devices editing the same card no longer overwrite each other silently.
 
 ### Added
-- **冲突检测**：拉取时若本地与远端都在上次成功同步之后改过同一条，且内容不同，判定为冲突；删除与修改同框比较（本地已删 / 云端已改）。
-- **冲突队列**：远端版本与本地快照进 `chrome.storage.local` 的 `marklet_sync_conflicts`，按 `clipId` 去重取最新，上限 50 条；未处理前不丢弃任何一边。
-- **三种处理**：保留本地、保留云端、都保留（把另一边复制成新卡片）。处理后抬高 `updatedAt` 并立即触发一次同步。
-- 设置页「同步（WebDAV）」新增冲突提示条（N 条待处理 → 查看）与对比弹层，显示标题、摘录、两边批注与删除状态。
+
+- **Conflict detection** — on pull, if both sides changed the same card after the last successful sync and the content differs, it is a conflict. Delete and modify are compared in the same frame (locally deleted / remotely modified).
+- **Conflict queue** — the remote version and the local snapshot go to `marklet_sync_conflicts` in `chrome.storage.local`, deduplicated by `clipId`, newest kept, max 50. Neither side is discarded before you decide.
+- **Three resolutions** — keep local, keep cloud, or keep both (the other side is copied into a new card). Resolving raises `updatedAt` and syncs immediately.
+- Settings shows a conflict banner ("N pending → review") and a comparison overlay with title, quote, both notes, and deletion state.
 
 ### Changed
-- `SyncResult` 增加 `conflicts` 计数，同步完成的提示里会带出新增冲突数。
-- 版本号统一到 0.4.0（manifest / package.json / package-lock.json）。
+
+- `SyncResult` gains a `conflicts` count, surfaced in the completion message.
+- Version unified to 0.4.0.
 
 ### Verified
-- 本地 mock WebDAV + 两个独立 Chrome 配置三轮端到端：同时改批注 → B 检出 1 条冲突 → 保留本地后 A 收敛；再冲突 → 都保留后两端各 2 张；再三冲突 → 保留云端后两端回到云端版本，队列清空。
-- 单元测试 51 项（新增 6 项冲突判定 / 指纹）。
+
+- Three end-to-end rounds against a local mock WebDAV with two independent Chrome profiles: concurrent note edits → B detects one conflict → keep local converges on A; a second conflict → keep both leaves two cards on each side; a third → keep cloud returns both sides to the remote version with an empty queue.
+- 51 unit tests, including six new ones for conflict detection and fingerprints.
 
 ## 0.3.0 — 2026-12-05
 
-P1 剩余最大一块：WebDAV 同步。
+The largest remaining P1 item: WebDAV sync.
 
 ### Added
-- **WebDAV 同步**：服务器地址 / 账号 / 应用密码 / 远端文件夹 / 5–60 分钟间隔；手动「立即同步」；同步状态与错误码（auth / permission / network / format / http / config / busy）都在设置页可见。
-- **按条 LWW 合并**：同一条卡片两边都改过时，`updatedAt` 新者胜；时间相同保留本地，避免来回抖动。
-- **墓碑同步**：删除的卡片和集合带 `deletedAt` 一起上行，另一台设备不会把它们“复活”；本地「恢复」会抬高 `updatedAt`，从而正确地重新出现。
-- **集合墓碑**：删除集合改为软删除（卡片只解除归属），重命名记录 `updatedAt`，跨设备改名有明确胜负。
-- **定时同步**：`chrome.alarms` 单实例闹钟，随设置变化重建；浏览器重启后自动恢复；同步中互斥，避免并发写。
-- **最小权限**：`optional_host_permissions` + 首次启用时只申请该服务器 origin 的权限，不申请全网读取。
-- 远端目录逐级 `PROPFIND`/`MKCOL`（已存在返回 405 视为成功）；内容未变化时跳过 PUT。
+
+- **WebDAV sync** — server URL, account, app password, remote folder, 5–60 minute interval; manual "sync now"; sync state and error codes (auth / permission / network / format / http / config / busy) visible in settings.
+- **Per-item LWW merge** — when both sides changed a card, the newer `updatedAt` wins; identical timestamps keep local to avoid flapping.
+- **Tombstone sync** — deleted cards and collections travel with `deletedAt`, so the other device does not resurrect them; a local restore raises `updatedAt` and legitimately brings them back.
+- **Collection tombstones** — deleting a collection is a soft delete (cards simply lose membership), and renames record `updatedAt` so concurrent renames have a winner.
+- **Scheduled sync** — a single `chrome.alarms` alarm, rebuilt when settings change, restored after a browser restart, and mutually exclusive while a sync is running.
+- **Least privilege** — `optional_host_permissions`; on first enable, only the configured server's origin is requested, never all-site access.
+- Remote folders are created level by level with `PROPFIND`/`MKCOL` (405 counts as success), and the upload is skipped when content is unchanged.
 
 ### Changed
-- 同步「新增 / 更新」只统计用户可见的卡片，墓碑静默合并，不再出现“新增 3 张”但只有 2 张卡的情况。
-- `Settings` 增加嵌套 `sync`，读取时与默认值深合并，老版本升级不丢字段。
-- 版本号统一到 0.3.0；manifest 增加 `alarms` 权限。
+
+- "Added / updated" counts only user-visible cards; tombstones merge silently, so "3 new" no longer means two visible cards.
+- `Settings` gains a nested `sync` object, deep-merged with defaults on read so upgrades never drop fields.
+- Version unified to 0.3.0; the manifest gains the `alarms` permission.
 
 ### Verified
-- 本地 mock WebDAV + 两个独立 Chrome 配置端到端：A 推 3 条（含 1 条墓碑）→ B 拉取显示 2 张 → B 删 1 条并改集合名 → A 同步后剩 1 张、回收站 2 张、集合名变为 B 的版本；401 时正确报 auth 且保留上次成功时间。
-- 单元测试 45 项（新增 14 项合并 / 地址 / 权限 pattern）。
+
+- Local mock WebDAV with two independent Chrome profiles: A pushes 3 rows including one tombstone → B shows 2 cards → B deletes one and renames a collection → A syncs and ends with 1 card, 2 in trash, and B's collection name. A 401 correctly reports auth and keeps the last success time.
+- 45 unit tests, including 14 new ones for merge, URL handling and permission patterns.
 
 ## 0.2.0 — 2026-12-05
 
-P1 第一批：集合、整页剪藏、图片摘录、引用导出、地址栏搜索。
+The first P1 batch: collections, whole-page clips, image clips, citation export, omnibox search.
 
 ### Added
-- **集合（Collections）**：新建 / 重命名 / 删除；卡片可直接「归入集合」，也可在卡片下拉里一键新建；删除集合只解除归属，不删卡片；库内新增集合筛选（含“未归入集合”）。
-- **整页剪藏**：右键「整页剪藏」用轻量 readability 评分提取正文，存为 `kind: 'page'` 卡片；正文可展开、可全文搜索（命中时自动展开）、随 Markdown 导出（上限 2 万字），并记录 `author` / `publishedAt`。
-- **图片摘录**：右键图片保存 `kind: 'image'` 卡片，保留 alt 文本与原图链接。
-- **引用导出**：GB/T 7714-2015 与 APA 7 两种格式，按来源 URL 去重，引用日期取导出当天。
-- **omnibox**：地址栏输入 `mk` + 空格即可搜索卡片，回车进库内搜索，选中建议直达原文。
-- 备份格式升级到 v2（含集合），仍然兼容导入 v1 备份。
+
+- **Collections** — create, rename, delete; assign cards from the card menu, or create a collection inline; deleting a collection only removes membership. New collection filter, including "not in any collection".
+- **Whole-page clips** — right-click "clip this page" extracts the body with a lightweight readability score and stores it as a `kind: 'page'` card; expandable, full-text searchable (auto-expanding on a hit), included in Markdown export (up to 20k characters), with `author` and `publishedAt`.
+- **Image clips** — right-click an image to save a `kind: 'image'` card with alt text and the original image URL.
+- **Citation export** — GB/T 7714-2015 and APA 7, deduplicated by source URL, with today's date as the access date.
+- **Omnibox** — type `mk` plus space to search cards; Enter opens the library, a suggestion opens the source.
+- Backup format upgraded to v2 (includes collections), still importing v1 bundles.
 
 ### Fixed
-- `captureAnchor` 现在支持跨节点选区：优先整段匹配，其次退化为起始文本节点片段，最后按前 60 字就近定位。
-- 保存面板的键盘监听改为覆盖式绑定，反复打开不再叠加 Esc / ⌘↵ 处理器。
-- 同一页面重复剪藏会提示「本页已剪藏」，不再生成重复卡片。
-- 短文章（正文不足 200 字）不再被正文提取器误判为“无法识别”，并新增段落密度兜底。
-- 正文提取结果去掉与卡片标题重复的首行 `<h1>`。
-- 页面 / 图片卡片的来源链接不再拼 Text Fragment：页面直达原文，图片直达原图。
-- 地址栏搜索索引在每次写入后失效重建，避免搜到已删除或旧内容。
+
+- `captureAnchor` now handles selections across nodes: whole-paragraph match first, then a fallback to the start text node, then a 60-character proximity match.
+- The save panel binds keyboard handlers by replacement, so repeated opens no longer stack `Esc` / `⌘↵`.
+- Clipping the same page twice now says "this page is already clipped" instead of creating a duplicate card.
+- Short articles (under 200 characters of body) are no longer misjudged as unreadable, with a paragraph-density fallback.
+- Extracted bodies drop the leading `<h1>` that duplicates the card title.
+- Page and image cards no longer append a Text Fragment to their source link: pages open directly, images open the original file.
+- The omnibox index invalidates after every write, so deleted or stale content is never suggested.
 
 ### Changed
-- 搜索索引新增正文权重（body 1.5×IDF，低于摘录 3×、批注 2.5×），整页剪藏可按正文命中。
-- 版本号统一到 0.2.0（manifest / package.json / package-lock.json）。
+
+- Body text now carries weight in the search index (1.5× IDF, below quotes at 3× and notes at 2.5×), so whole-page clips match on their content.
+- Version unified to 0.2.0.
 
 ## 0.1.0 — 2026-12-05
 
-首个可加载版本：划词 / 右键 / 快捷键三条摘录路径、持久高亮、批注、分词搜索、标签与来源筛选、工作台与卡片墙、今日回顾、JSON 备份与 Markdown 导出、中英双语。
+First loadable version: three capture paths (selection, context menu, keyboard), persistent highlights, notes, tokenised search, tag and source filters, workbench and card wall, daily recall, JSON backup and Markdown export, English and Chinese UI.

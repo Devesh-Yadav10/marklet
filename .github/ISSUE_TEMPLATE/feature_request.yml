@@ -1,0 +1,63 @@
+name: Feature request
+description: Propose something Marklet should do — or stop doing.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Marklet keeps a short feature list on purpose. The strongest proposals start from a
+        task you cannot complete today, not from a feature another product has.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What can you not do today?
+      description: The concrete situation, and what you do instead in the meantime.
+      placeholder: |
+        I read long articles in three languages and cannot search a clip by pinyin,
+        so I retype the sentence into the query box.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should happen
+      description: The behaviour you expect, in a sentence or two. Sketches and mockups welcome.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+      description: Other tools, workarounds, or a smaller version of this idea.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Capture
+        - Highlights and anchoring
+        - Search
+        - Library UI
+        - Sync and backup
+        - Export, import, citations
+        - Accessibility, i18n, theming
+        - Other
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Project constraints
+      options:
+        - label: I understand this stays local-first — no account, no Marklet server, no telemetry.
+          required: true
+        - label: I understand new runtime dependencies need a maintainer to agree first.
+          required: true

@@ -1,0 +1,12 @@
+# Discussion categories must exist before these links work; create them after enabling Discussions.
+blank_issues_enabled: false
+contact_links:
+  - name: Usage question
+    url: https://github.com/tianjinhan/marklet/discussions/categories/q-a
+    about: How do I set up Nutstore sync, import a backup, or find a clip — ask here instead of filing a bug.
+  - name: Idea or workflow
+    url: https://github.com/tianjinhan/marklet/discussions/categories/ideas
+    about: Half-formed ideas are fine here. Anything with a reproducible problem belongs in an issue.
+  - name: Security report
+    url: https://github.com/tianjinhan/marklet/security/advisories/new
+    about: Please report vulnerabilities privately — never in a public issue.

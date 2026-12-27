@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to package (must already exist)
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+      - run: npm run verify
+
+      - name: Check manifest version matches the tag
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          MANIFEST_VERSION=$(node -p "require('./dist/manifest.json').version")
+          if [ "$TAG_VERSION" != "$MANIFEST_VERSION" ]; then
+            echo "Tag is $TAG_VERSION but dist/manifest.json says $MANIFEST_VERSION" >&2
+            exit 1
+          fi
+
+      - name: Package extension
+        run: |
+          cd dist
+          zip -r "../marklet-${GITHUB_REF_NAME}.zip" .
+          cd ..
+
+      - name: Create draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: marklet-*.zip
+          draft: true
+          generate_release_notes: true
+          body: |
+            ### Install
+
+            1. Download `marklet-${{ github.ref_name }}.zip` below and unzip it somewhere permanent.
+            2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
+            3. **Load unpacked** → pick the unzipped folder.
+
+            Requires Chrome or Edge 116 or newer. This build is not on the stores yet.
+
+            Checksums and the full changelog are in the notes below.
