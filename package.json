@@ -42,6 +42,7 @@
     "icons": "node scripts/gen-icons.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "check:i18n": "vitest run test/i18n-parity.test.ts",
     "verify": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
